@@ -24,6 +24,10 @@ KernelPatch）与网口 fastboot 方案。**全部改动仅在 `boot_a` 分区�
 e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
 ```
 
+- **电源键仅关屏**：APatch 模块 `powerkey_screenoff` 1.5 已部署；遥控器电源键
+  只关闭背光/屏幕，不再进入 STR 待机，系统/网络/音频/adb 保持运行；
+  同时用持久属性关闭了 Hisense STR 兜底。详见 [`docs/powerkey.md`](docs/powerkey.md)。
+
 ## 设备信息
 
 | 项目 | 值 |
@@ -122,14 +126,22 @@ APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_
 ├── docs/
 │   ├── device-info.md              # 设备取证信息、分区、U-Boot/AVB 分析
 │   ├── apatch.md                   # APatch + KernelPatch 实测记录
+│   ├── powerkey.md                 # 电源键仅关屏（不进入 STR）实现/安装/恢复
 │   └── research.md                 # CVE、root/fastboot 调试过程与坑
 ├── netcfg/
 │   ├── netcfg.c                    # recovery 下配置 eth0 的 C 程序（含诊断日志）
 │   └── Makefile
+├── powerkey/
+│   ├── powerkey_screenoff.c        # evdev 电源键关屏守护进程（EVIOCGRAB + CONTROL_SCREEN）
+│   ├── Vendor_0018_Product_0001.kl # 仅 key 116 POWER -> BUTTON_1（合法且无系统行为）
+│   ├── module/                     # APatch 模块脚本（bind mount + service.sh）
+│   └── tests/inject_key.c          # 测试用 event0 原始按键注入工具
 ├── scripts/
 │   ├── extract_assets.sh           # 从已 root/有 su 的电视提取 stock boot/module/sepolicy
 │   ├── build.sh                    # (备选) 编译 netcfg + 构建 adb-root 版 boot
 │   ├── build_apatch.sh             # (当前) 构建去 adb-root 版 boot 并用 kptools 打 APatch 补丁
+│   ├── build_powerkey_module.sh    # 编译 daemon 并打包 powerkey APatch 模块 zip
+│   ├── install_powerkey_module.sh  # 推送并安装 powerkey 模块 + 关闭 STR 持久属性
 │   ├── flash_via_adb.sh            # 通过 root adb 或 adb shell su 写 boot_a 并校验 sha256
 │   ├── fastboot_net.sh             # fastboot -s tcp:<ip>:5554 包装脚本
 │   ├── restore_boot.sh             # 刷回原始 boot_a
@@ -196,6 +208,34 @@ adb -s 192.168.1.155:5555 shell su -c 'ls /data/adb/ap'
 ```
 
 APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器打开并授权 App。
+
+### 电源键仅关屏（已部署，APatch 模块）
+
+原厂 `key 116 POWER` 会触发 Hisense STR 待机（断网/挂起后台/秒开机）。现在通过
+APatch 模块 `powerkey_screenoff`：
+
+- post-fs-data 阶段 bind mount 修改后的
+  `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 BUTTON_1`
+  （不能用 `F13`，Android 11 keylayout 不接受会导致整份文件回退 Generic.kl）
+- root daemon 监听 `/dev/input/event0`：亮屏按电源键松开后 `EVIOCGRAB` 独占红外设备，
+  广播 `com.hisense.tvbox.CONTROL_SCREEN --ei type 0` 只关背光/面板（drawblack +
+  TIL），系统保持 `Awake`；屏幕关闭时任意遥控键只用于 `type 1` 恢复屏幕并吞掉该键
+- 持久属性 `persist.sys.str_default_switch=0`、`persist.sys.str_user_switch=0`
+  关闭 STR 兜底
+
+```bash
+# 重建并安装（详见 docs/powerkey.md）
+./scripts/build_powerkey_module.sh
+./scripts/install_powerkey_module.sh
+adb -s 192.168.1.155:5555 reboot
+
+# 验证：keylayout 生效且不是 Generic.kl；daemon 运行；按电源键后仍能 ping 通
+adb -s 192.168.1.155:5555 shell 'dumpsys input | grep -A16 "Hisense Smart TV IR Receiver" | grep KeyLayoutFile'
+```
+
+卸载模块并恢复原厂 STR：`apd module uninstall powerkey_screenoff`，清理
+`/data/adb/powerkey_screenoff`，`setprop persist.sys.str_default_switch 1` 后重启。
+完整说明见 [`docs/powerkey.md`](docs/powerkey.md)。
 
 ### 网口 Fastboot
 

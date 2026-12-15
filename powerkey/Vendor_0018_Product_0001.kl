@@ -1,0 +1,294 @@
+# Copyright (C) 2010 The Android Open Source Project
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+#
+# Hisense Smart TV IR Receiver.
+#
+# Jamdeo: Aug 10, 2015 brlading begin change
+key  11   0
+key  2    1
+key  3    2
+key  4    3
+key  5    4
+key  6    5
+key  7    6
+key  8    7
+key  9    8
+key  10   9
+key  28   DPAD_CENTER
+key  184  F1           #vod
+key  186  F2           #app
+key  102  F12          #home
+key  103  DPAD_UP
+key  105  DPAD_LEFT
+key  106  DPAD_RIGHT
+key  108  DPAD_DOWN
+key  113  VOLUME_MUTE  #mute
+key  114  VOLUME_DOWN
+key  115  VOLUME_UP
+key  139  MENU         #menu
+key  116  BUTTON_1
+key  158  BACK         #back
+key  402  CHANNEL_UP
+key  403  CHANNEL_DOWN
+key  188  SETTINGS     #settings
+key  185  MUSIC        #game
+key  428  HISENSE_MIC_VOICE #voice
+#Hisense lichengcheng 2015-10-12 delete this duplicate key start.
+key  358  INFO         #info
+#key  471  F10          #inputsource
+#Hisense lichengcheng 2015-10-12 delete this duplicate key end.
+key  398  PROG_RED
+key  399  PROG_GREEN
+key  400  PROG_YELLOW
+key  401  PROG_BLUE
+key  183  TV           #livetv
+#key  356  TV_POWER
+
+
+key 142      SLEEP
+#key 392      TV_SOUND_MODE
+key 212      PICTURE_MODE
+key 372      ASPECT_RATIO
+key 363      11
+#key 365      TV_EPG
+#key 102      HISENSE_HOME
+key 370      HISENSE_TV_BML
+key 167      DVR
+#key 358      STAR
+key 377      TV
+key 217      SEARCH
+key 168      MEDIA_REWIND
+key 159      MEDIA_FAST_FORWARD
+key 165      MEDIA_PREVIOUS
+key 163      MEDIA_NEXT
+key 128      SETTINGS
+key 164      MEDIA_PLAY_PAUSE
+key 364      MEDIA_PLAY
+key 169      MEDIA_STOP
+#key 46       TV_MTS
+
+#key 432      MEDIA_PLAY_PAUSE
+key 434      HISENSE_B2B_LASER_SETTING
+key 435      HISENSE_B2B_IR_ID
+key 436      HISENSE_B2B_TEST_SCREEN
+key 437      HISENSE_B2B_GEOMOTRIC_ADJUST
+key 438      HISENSE_B2B_CAMERA_DISPLACEMENT
+key 439      HISENSE_B2B_USB
+key 440      HISENSE_B2B_NETWORK
+key 441      HISENSE_B2B_FOCUS_INCREASE
+key 442      HISENSE_B2B_FOCUS_DECREASE
+key 443      HISENSE_B2B_ZOOM_INCREASE
+key 444      HISENSE_B2B_ZOOM_DECREASE
+key 445      FAVOURITE
+key 458      HISENSE_B2B_SCREEN_OFF
+#key 459      HISENSE_B2B_FREEZE
+##key 460      HISENSE_B2B_CAMERA_SWITCH
+##key 461      HISENSE_B2B_MIC_SWITCH
+key 462      HISENSE_B2B_SCREEN_LOCK
+
+key 466      HISENSE_B2B_HDMI
+key 467      SETTINGS
+key 471      TV_INPUT
+key 472      3D_MODE
+
+# Hisense extended
+key 59       12
+#key 60       HISENSE_AUDIO_TRACK
+key 61       HISENSE_TV_RECORDED_PROGRAM_LIST
+key 529      HISENSE_ROCKET
+key 530      A
+key 531      B
+key 532      C
+key 533      D
+key 534      E
+key 535      F
+key 536      G
+key 537      H
+key 538      I
+key 539      J
+key 540      K
+key 541      L
+key 542      M
+key 543      N
+key 544      O
+key 545      P
+key 546      Q
+key 547      R
+key 548      S
+key 549      T
+key 550      U
+key 551      V
+key 552      W
+key 553      X
+key 554      Y
+key 555      Z
+key 556      NUMPAD_0
+key 557      NUMPAD_1
+key 558      NUMPAD_2
+key 559      NUMPAD_3
+key 560      NUMPAD_4
+key 561      NUMPAD_5
+key 562      NUMPAD_6
+key 563      NUMPAD_7
+key 564      NUMPAD_8
+key 565      NUMPAD_9
+key 566      HISENSE_PRODUCT_SCAN_START
+key 567      HISENSE_PRODUCT_SCAN_OVER
+key 568      HISENSE_FAC_NEC_F1
+key 569      HISENSE_FAC_NEC_F2
+key 570      HISENSE_FAC_NEC_F3
+key 571      HISENSE_FAC_NEC_F4
+key 572      HISENSE_FAC_NEC_F5
+key 573      BACK
+key 574      HISENSE_FAC_NEC_F7
+key 575      HISENSE_FAC_NEC_OK
+key 576      HISENSE_FAC_NEC_MAC
+key 577      HISENSE_FAC_NEC_IP
+key 578      HISENSE_FAC_NEC_M
+key 579      HISENSE_FAC_NEC_AV
+key 580      HISENSE_FAC_NEC_PC
+key 581      HISENSE_FAC_NEC_HDMI
+key 582      HISENSE_FAC_NEC_YPBPR
+key 583      HISENSE_FAC_NEC_SAVE
+key 584      HISENSE_FAC_NEC_PATTERN
+key 585      HISENSE_FAC_NEC_AGING
+key 586      HISENSE_FAC_NEC_BALANCE
+key 587      HISENSE_FAC_NEC_ADC
+key 588      HISENSE_FAC_NEC_LOGO
+key 589      HISENSE_FAC_NEC_3D
+#key 590      HISENSE_FAC_NEC_PANEL
+key 591      HISENSE_TEST_BOARD_TV
+key 592      HISENSE_TEST_BOARD_DTV
+key 593      HISENSE_TEST_BOARD_AV1
+key 594      HISENSE_TEST_BOARD_AV2
+key 595      HISENSE_TEST_BOARD_AV3
+key 596      HISENSE_TEST_BOARD_SVIDEO1
+key 597      HISENSE_TEST_BOARD_SVIDEO2
+key 598      HISENSE_TEST_BOARD_SVIDEO3
+key 599      HISENSE_TEST_BOARD_SCART1
+key 600      HISENSE_TEST_BOARD_SCART2
+#key 601      HISENSE_TEST_BOARD_SCART3
+key 602      HISENSE_TEST_BOARD_YPbPr1
+key 603      HISENSE_TEST_BOARD_YPbPr2
+key 604      HISENSE_TEST_BOARD_YPbPr3
+key 605      HISENSE_TEST_BOARD_VGA
+key 606      HISENSE_TEST_BOARD_HDMI1
+key 607      HISENSE_TEST_BOARD_HDMI2
+key 608      HISENSE_TEST_BOARD_HDMI3
+key 609      HISENSE_TEST_BOARD_HDMI4
+key 610      HISENSE_TEST_BOARD_HDMI5
+key 611      HISENSE_TEST_BOARD_DMP
+key 612      HISENSE_TEST_BOARD_EMP
+key 613      HISENSE_TEST_BOARD_AUTOCOLOR
+key 614      HISENSE_TEST_BOARD_SAVE
+#key 615      HISENSE_TEST_BOARD_TELITEXT
+#tanshaofeng change for 8488 start
+#key 616      TV_MTS
+#tanshaofeng change for 8488 end
+#key 617      HISENSE_TEST_BOARD_VCHIP
+#key 618      HISENSE_TEST_BOARD_CCD
+#key 619      HISENSE_TEST_BOARD_BTSC
+key 620      HISENSE_TEST_BOARD_FAC_OK
+
+
+key 621      HISENSE_FAC_NEC_RDRV_INCREASE
+key 622      HISENSE_FAC_NEC_RDRV_DECREASE
+key 623      HISENSE_FAC_NEC_GDRV_INCREASE
+key 624      HISENSE_FAC_NEC_GDRV_DECREASE
+key 625      HISENSE_FAC_NEC_BDRV_INCREASE
+key 626      HISENSE_FAC_NEC_BDRV_DECREASE
+key 627      HISENSE_FAC_NEC_RCUT_INCREASE
+key 628      HISENSE_FAC_NEC_RCUT_DECREASE
+key 629      HISENSE_FAC_NEC_GCUT_INCREASE
+key 630      HISENSE_FAC_NEC_GCUT_DECREASE
+key 631      HISENSE_FAC_NEC_BCUT_INCREASE
+key 641      HISENSE_FAC_NEC_BCUT_DECREASE
+key 642      HISENSE_FAC_NEC_DMP
+
+key 643      MEDIA_PAUSE
+key 644      SETTINGS
+key 645      HISENSE_TEST_BOARD_TV_INFO
+key 646      HISENSE_TEST_BOARD_TV_DVBC
+key 647      HISENSE_TEST_BOARD_TV_DVBT
+key 648      HISENSE_TEST_BOARD_TV_DVBS
+key 649      HISENSE_TEST_BOARD_TV_DTMB
+key 650      HISENSE_TEST_BOARD_TV_ATSC
+key 651      HISENSE_TEST_BOARD_DMP_AUTOPLAY
+#tanshaofeng change for 8488 start
+key 652      HISENSE_TEST_BOARD_SAVE_NIGHT
+key 653      HISENSE_TEST_BOARD_AGING_OPEN
+key 654      HISENSE_TEST_BOARD_AGING_CLOSE
+key 655      HISENSE_TV_SOURCE_CS
+key 656      HISENSE_TV_CHANNEL_INPUT
+key 657      SETTINGS
+key 658      HISENSE_TEST_BOARD_VBOIIC
+#tanshaofeng change for 8488 end
+#tanshaofeng change for 828 start
+key 659      IR_VOICE
+key 660      TV      #livetv
+key 661      F1      #video/app
+key 662      MUSIC   #game
+key 663      F2      #education
+key 664      HISENSE_LOW_BATTERY
+key 665      WAKEUP
+key 666      EXIT_3D
+key 174      EXIT
+key 667      FAVOURITE
+key 668      F4
+#tanshaofeng change for 828 end
+key 669      HISENSE_TEST_BOARD_0IRE
+key 670      HISENSE_TEST_BOARD_10IRE
+key 671      HISENSE_TEST_BOARD_20IRE
+key 672      HISENSE_TEST_BOARD_30IRE
+key 673      HISENSE_TEST_BOARD_40IRE
+key 674      HISENSE_TEST_BOARD_50IRE
+key 675      HISENSE_TEST_BOARD_60IRE
+key 676      HISENSE_TEST_BOARD_70IRE
+key 677      HISENSE_TEST_BOARD_80IRE
+key 678      HISENSE_TEST_BOARD_90IRE
+key 679      HISENSE_TEST_BOARD_100IRE
+key 680      HISENSE_TEST_BOARD_R
+key 681      HISENSE_TEST_BOARD_G
+key 682      HISENSE_TEST_BOARD_B
+key 683      HISENSE_TEST_BOARD_OPEN_FLICKER
+key 684      HISENSE_TEST_BOARD_CLOSE_FLICKER
+key 698      HISENSE_TEST_BOARD_ARC_ON
+key 699      HISENSE_TEST_BOARD_ARC_OFF
+key 685      IR_VOICE
+key 686      F1
+key 687      JU_BAO_APP
+key 688      IR_VOICE
+key 525      HISENSE_FOCUS
+#tanshaofeng add for 938_O
+key 689      BLUETOOTH_SOUNDBOX
+#yuxiaonan add 938
+key 690      HISENSE_TEST_COAXIAL_OPEN
+key 691      HISENSE_TEST_COAXIAL_CLOSE
+key 692      HISENSE_TEST_KILINK_CUT
+key 693      HISENSE_TEST_TYPEC_CUT
+#yuxiaonan add end
+key 694      HISENSE_SOCIAL
+key 704      HISENSE_QUICK
+key 240      HISENSE_IR_NOTICE
+key 705      HISENSE_IR_VOICE_IFLY_UNCOMPRESSED
+#hanpengfei add for VLON
+key 373      HISENSE_ZOOM
+key 187      HISENSE_APP
+key 189      HISENSE_3D
+key 190      HISENSE_LIGHT
+key 191      HISENSE_CAST
+key 700      HISENSE_PAIRING_TIP
+key 695      F5
+#hanpengfei end

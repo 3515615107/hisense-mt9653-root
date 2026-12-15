@@ -1,0 +1,6 @@
+id=powerkey_screenoff
+name=Power key screen-only off
+version=1.5
+versionCode=6
+author=hisense-mt9653-root
+description=Remap IR power key to screen/backlight off only; keeps Android, network and audio running
