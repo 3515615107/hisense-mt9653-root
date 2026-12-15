@@ -38,7 +38,7 @@ key  113  VOLUME_MUTE  #mute
 key  114  VOLUME_DOWN
 key  115  VOLUME_UP
 key  139  MENU         #menu
-key  116  BUTTON_1
+key  116  FUNCTION
 key  158  BACK         #back
 key  402  CHANNEL_UP
 key  403  CHANNEL_DOWN

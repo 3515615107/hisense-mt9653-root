@@ -21,12 +21,15 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
 1. **keylayout 重映射（post-fs-data 阶段 bind mount）**
    - 用模块目录里的 `Vendor_0018_Product_0001.kl` bind mount 覆盖
      `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`。
-   - 只改一行：`key 116 POWER` → `key 116 BUTTON_1`。
-   - 为什么用 `BUTTON_1`：Android 11 的 keylayout 解析器不接受 `F13`
+   - 只改一行：`key 116 POWER` → `key 116 FUNCTION`。
+   - 为什么用 `FUNCTION`：Android 11 的 keylayout 解析器不接受 `F13`
      （日志 `KeyLayoutMap: ... Expected key code label, got 'F13'`），整份文件解析失败
      会回退到 `/system/usr/keylayout/Generic.kl`，导致设置键等其他自定义键位失效，
-     且电源键又回到 `POWER` 触发 STR。`BUTTON_1` 是合法 label（KEYCODE_BUTTON_1=188），
-     系统/应用不会对它执行动作。
+     且电源键又回到 `POWER` 触发 STR。也不能用 `BUTTON_1`：`/system/usr/keychars/Generic.kcm`
+     把 `BUTTON_1` 的 base 映射成 `fallback DPAD_CENTER`，按电源键会被前台桌面/IME
+     当成确认键，直接点开当前聚焦的卡片（例如把首页推荐位“天翼云游戏”打开）。
+     `FUNCTION` 是合法的 keylayout label（Android `KEYCODE_FUNCTION=119`），
+     不在 KCM 里绑定字符/DPAD，实测系统、桌面、输入法都不对它动作。
    - bind mount 在 APatch post-fs-data 阶段执行，早于 zygote/InputReader 读取
      keylayout；模块自带的 `post-fs-data.sh` 幂等，已生效时跳过。
 
@@ -67,7 +70,7 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
 ```
 powerkey/
 ├── powerkey_screenoff.c              # evdev 守护进程源码
-├── Vendor_0018_Product_0001.kl       # 仅 key 116 改为 BUTTON_1 的 keylayout
+├── Vendor_0018_Product_0001.kl       # 仅 key 116 改为 FUNCTION 的 keylayout
 ├── module/
 │   ├── module.prop
 │   ├── customize.sh                  # 设置模块文件权限
@@ -99,7 +102,7 @@ ADB=192.168.1.155:5555
 
 # keylayout 已生效（必须是 vendor 文件而不是 Generic.kl）
 adb -s $ADB shell 'su -c "grep -n \"key  116\" /vendor/usr/keylayout/Vendor_0018_Product_0001.kl"'
-# -> 41:key  116  BUTTON_1
+# -> 41:key  116  FUNCTION
 adb -s $ADB shell 'dumpsys input | grep -A16 "Hisense Smart TV IR Receiver" | grep KeyLayoutFile'
 # -> /vendor/usr/keylayout/Vendor_0018_Product_0001.kl
 

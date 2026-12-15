@@ -133,7 +133,7 @@ APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_
 │   └── Makefile
 ├── powerkey/
 │   ├── powerkey_screenoff.c        # evdev 电源键关屏守护进程（EVIOCGRAB + CONTROL_SCREEN）
-│   ├── Vendor_0018_Product_0001.kl # 仅 key 116 POWER -> BUTTON_1（合法且无系统行为）
+│   ├── Vendor_0018_Product_0001.kl # 仅 key 116 POWER -> FUNCTION（合法且无系统行为）
 │   ├── module/                     # APatch 模块脚本（bind mount + service.sh）
 │   └── tests/inject_key.c          # 测试用 event0 原始按键注入工具
 ├── scripts/
@@ -215,8 +215,9 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
 APatch 模块 `powerkey_screenoff`：
 
 - post-fs-data 阶段 bind mount 修改后的
-  `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 BUTTON_1`
-  （不能用 `F13`，Android 11 keylayout 不接受会导致整份文件回退 Generic.kl）
+  `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 FUNCTION`
+  （不能用 `F13`，Android 11 keylayout 不接受会导致整份文件回退 Generic.kl；
+  也不能用 `BUTTON_1`，Generic.kcm 会把它 fallback 成 DPAD_CENTER，按电源键会点开桌面聚焦卡片）
 - root daemon 监听 `/dev/input/event0`：亮屏按电源键松开后 `EVIOCGRAB` 独占红外设备，
   广播 `com.hisense.tvbox.CONTROL_SCREEN --ei type 0` 只关背光/面板（drawblack +
   TIL），系统保持 `Awake`；屏幕关闭时任意遥控键只用于 `type 1` 恢复屏幕并吞掉该键
