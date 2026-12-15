@@ -24,9 +24,12 @@ KernelPatch）与网口 fastboot 方案。**全部改动仅在 `boot_a` 分区�
 e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
 ```
 
-- **电源键仅关屏**：APatch 模块 `powerkey_screenoff` 1.5 已部署；遥控器电源键
-  只关闭背光/屏幕，不再进入 STR 待机，系统/网络/音频/adb 保持运行；
-  同时用持久属性关闭了 Hisense STR 兜底。详见 [`docs/powerkey.md`](docs/powerkey.md)。
+- **电源键调出原厂待机选择菜单**：APatch 模块 `powerkey_screenoff` 2.0 已部署；
+  遥控器电源键调出 Hisense 原厂“待机选择”界面（本机显示息屏智音 / 关机 / 重启，
+  艺术画廊需机型支持且安装对应应用）。选择“息屏智音”只关闭背光/面板，
+  系统/网络/音频/adb 保持运行；再按任意遥控键退出息屏并恢复原画面，
+  唤醒键不会传给前台 App。同时用持久属性关闭了 Hisense STR 兜底。
+  详见 [`docs/powerkey.md`](docs/powerkey.md)。
 
 ## 设备信息
 
@@ -126,13 +129,13 @@ APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_
 ├── docs/
 │   ├── device-info.md              # 设备取证信息、分区、U-Boot/AVB 分析
 │   ├── apatch.md                   # APatch + KernelPatch 实测记录
-│   ├── powerkey.md                 # 电源键仅关屏（不进入 STR）实现/安装/恢复
+│   ├── powerkey.md                 # 电源键调出原厂待机选择菜单（含仅关屏）实现/安装/恢复
 │   └── research.md                 # CVE、root/fastboot 调试过程与坑
 ├── netcfg/
 │   ├── netcfg.c                    # recovery 下配置 eth0 的 C 程序（含诊断日志）
 │   └── Makefile
 ├── powerkey/
-│   ├── powerkey_screenoff.c        # evdev 电源键关屏守护进程（EVIOCGRAB + CONTROL_SCREEN）
+│   ├── powerkey_screenoff.c        # evdev 电源键守护进程（调 ViewService 原厂菜单 + 息屏唤醒/退出）
 │   ├── Vendor_0018_Product_0001.kl # 仅 key 116 POWER -> FUNCTION（合法且无系统行为）
 │   ├── module/                     # APatch 模块脚本（bind mount + service.sh）
 │   └── tests/inject_key.c          # 测试用 event0 原始按键注入工具
@@ -209,20 +212,32 @@ adb -s 192.168.1.155:5555 shell su -c 'ls /data/adb/ap'
 
 APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器打开并授权 App。
 
-### 电源键仅关屏（已部署，APatch 模块）
+### 电源键调出原厂待机选择菜单（已部署，APatch 模块）
 
-原厂 `key 116 POWER` 会触发 Hisense STR 待机（断网/挂起后台/秒开机）。现在通过
-APatch 模块 `powerkey_screenoff`：
+原厂 `key 116 POWER` 会走 Android `PhoneWindowManager`；本机
+`persist.sys.tofac_mode=M`（由 TVServices 按 TIL 配置设置）会让电源键跳过原厂
+待机选择界面，直接进入 `HisensePowerManagerService.powerPress()`（此前因为
+`str_default_switch=1` 直接进入 STR 断网待机）。现在通过 APatch 模块
+`powerkey_screenoff` 2.0：
 
 - post-fs-data 阶段 bind mount 修改后的
   `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 FUNCTION`
   （不能用 `F13`，Android 11 keylayout 不接受会导致整份文件回退 Generic.kl；
   也不能用 `BUTTON_1`，Generic.kcm 会把它 fallback 成 DPAD_CENTER，按电源键会点开桌面聚焦卡片）
-- root daemon 监听 `/dev/input/event0`：亮屏按电源键松开后 `EVIOCGRAB` 独占红外设备，
-  广播 `com.hisense.tvbox.CONTROL_SCREEN --ei type 0` 只关背光/面板（drawblack +
-  TIL），系统保持 `Awake`；屏幕关闭时任意遥控键只用于 `type 1` 恢复屏幕并吞掉该键
-- 持久属性 `persist.sys.str_default_switch=0`、`persist.sys.str_user_switch=0`
-  关闭 STR 兜底
+- root daemon 监听 `/dev/input/event0`：
+  - 亮屏按电源键松开后调用原厂 `ViewService` 入口：
+    `am start-foreground-service -n com.hisense.electronictutorial/.service.ViewService -a com.hisense.tvbox.ENTRY`
+    → 显示原厂“待机选择”界面（`息屏智音 / 关机 / 重启`，本机无艺术画廊支持）
+  - 界面内用方向键选择、OK 确认；原厂电源键触发的界面自带 20 秒无操作自动关机倒计时，
+    也可按返回键退出界面。选择“息屏智音”会走原厂 `CONTROL_SCREEN type=0` 只关屏/背光，
+    `sys.tvbox.state=1`、`init.svc.drawblack=running`，Android 保持 `Awake`，
+    网络/adb/后台继续运行
+  - 屏幕关闭期间 daemon `EVIOCGRAB` 独占 `event0`：下一个任意遥控键只用于唤醒，
+    发送原厂 `com.hisense.tvbox.EXIT --ei keyCode 26` 退出 TVBox/息屏状态并恢复屏幕，
+    同时吞掉该键避免误触前台 App
+- 持久属性 `persist.sys.tvbox.enable=1`（对应电视设置“遥控器待机=待机选择”）、
+  `persist.sys.str_default_switch=0`、`persist.sys.str_user_switch=0` 关闭 STR 兜底；
+  不修改 `persist.sys.tofac_mode=M`（daemon 直接调用原厂 ViewService，绕过该限制）
 
 ```bash
 # 重建并安装（详见 docs/powerkey.md）

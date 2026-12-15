@@ -13,5 +13,5 @@ fi
 
 adb -s "$ADB_SERIAL" push "$ZIP" /data/local/tmp/powerkey_screenoff.zip
 adb -s "$ADB_SERIAL" shell "su -c '/data/adb/apd module install /data/local/tmp/powerkey_screenoff.zip'"
-adb -s "$ADB_SERIAL" shell "su -c 'setprop persist.sys.str_default_switch 0; setprop persist.sys.str_user_switch 0; settings put global str_switch_enabled 0'"
+adb -s "$ADB_SERIAL" shell "su -c 'setprop persist.sys.str_default_switch 0; setprop persist.sys.str_user_switch 0; settings put global str_switch_enabled 0; setprop persist.sys.tvbox.enable 1'"
 echo "Installed. Reboot the TV to activate the module and new keylayout."

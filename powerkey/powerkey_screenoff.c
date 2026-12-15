@@ -1,13 +1,15 @@
-// Power-key -> screen/backlight off daemon for Hisense MT9653 TV.
+// Power-key -> original Hisense standby/selection menu launcher.
 //
-// The IR keylayout remaps kernel KEY_POWER (116) to BUTTON_1 so Android does
-// not start Hisense STR standby. This daemon reads the raw evdev events and
-// uses the built-in Hisense "CONTROL_SCREEN" action to turn off only the
-// panel/backlight while the rest of Android keeps running.
+// The IR keylayout remaps kernel KEY_POWER (116) to FUNCTION so Android's
+// PhoneWindowManager never sees KEYCODE_POWER (which would bypass the retail
+// standby selection menu because persist.sys.tofac_mode=M on this TV, and
+// could enter STR or shutdown directly).
 //
-// While the screen is off, the daemon grabs /dev/input/event0 so the next
-// remote key press is consumed here: any key turns the screen back on and is
-// not delivered to the foreground app.
+// This daemon watches the raw /dev/input/event0 IR events and calls the same
+// original Hisense ViewService entry point that PhoneWindowManager's
+// startTvboxAnim() uses.  When the TV is in the original screen-off / TVBox
+// mode, it consumes the wake key and delivers the original TVBOX_EXIT
+// broadcast so the TV exits that mode and turns the panel/backlight back on.
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -31,6 +33,7 @@
 #include <sys/system_properties.h>
 
 #define TRIGGER_KEYCODE 116 /* KEY_POWER, before keylayout remapping */
+#define KEYCODE_POWER_ANDROID 26
 #define IR_DEVICE_NAME "Hisense Smart TV IR Receiver"
 #define STATE_DIR "/data/adb/powerkey_screenoff"
 #define LOCK_FILE STATE_DIR "/daemon.lock"
@@ -55,9 +58,8 @@ static void log_msg(const char *fmt, ...)
     if (m < 0)
         return;
     size_t len = strnlen(buf, sizeof(buf));
-    if (len < sizeof(buf) - 1) {
+    if (len < sizeof(buf) - 1)
         buf[len++] = '\n';
-    }
     (void)write(log_fd, buf, len);
 }
 
@@ -67,11 +69,29 @@ static void on_sigchld(int sig)
     while (waitpid(-1, NULL, WNOHANG) > 0) {}
 }
 
-static int screen_is_off(void)
+static void get_prop(const char *name, char *buf)
+{
+    buf[0] = '\0';
+    __system_property_get(name, buf);
+}
+
+static int prop_equals(const char *name, const char *expected)
 {
     char value[PROP_VALUE_MAX] = {0};
-    __system_property_get("init.svc.drawblack", value);
-    return strcmp(value, "running") == 0;
+    __system_property_get(name, value);
+    return strcmp(value, expected) == 0;
+}
+
+static int screen_is_off(void)
+{
+    return prop_equals("init.svc.drawblack", "running");
+}
+
+static int tvbox_state_active(void)
+{
+    char value[PROP_VALUE_MAX] = {0};
+    __system_property_get("sys.tvbox.state", value);
+    return value[0] != '\0' && strcmp(value, "0") != 0;
 }
 
 static double uptime_seconds(void)
@@ -101,7 +121,7 @@ static void wait_for_services(void)
         sleep(15);
 }
 
-static void send_control_screen(int on)
+static void run_program(char *const argv[])
 {
     pid_t pid = fork();
     if (pid < 0) {
@@ -117,29 +137,98 @@ static void send_control_screen(int on)
             if (devnull > STDERR_FILENO)
                 close(devnull);
         }
-        execl("/system/bin/cmd", "cmd", "activity", "broadcast",
-              "-a", "com.hisense.tvbox.CONTROL_SCREEN",
-              "--ei", "type", on ? "1" : "0",
-              (char *)NULL);
+        execv(argv[0], argv);
         _exit(127);
     }
 }
 
-/* want_off=1 -> screen/backlight off, want_off=0 -> screen on */
-static int set_screen_off_state(int want_off)
+static void send_control_screen(int on)
+{
+    char type_arg[8];
+    snprintf(type_arg, sizeof(type_arg), "%d", on ? 1 : 0);
+    char *argv[] = {
+        "/system/bin/am", "broadcast",
+        "-a", "com.hisense.tvbox.CONTROL_SCREEN",
+        "--ei", "type", type_arg,
+        NULL
+    };
+    run_program(argv);
+}
+
+static void send_exit_keycode(int keycode)
+{
+    char code_arg[16];
+    snprintf(code_arg, sizeof(code_arg), "%d", keycode);
+    char *argv[] = {
+        "/system/bin/am", "broadcast",
+        "-a", "com.hisense.tvbox.EXIT",
+        "--ei", "keyCode", code_arg,
+        NULL
+    };
+    run_program(argv);
+}
+
+static void start_tvbox_menu(void)
+{
+    log_msg("trigger original standby menu (standby.show=%d)",
+            prop_equals("sys.vt.standby.show", "1"));
+    char *argv[] = {
+        "/system/bin/am", "start-foreground-service",
+        "-n", "com.hisense.electronictutorial/.service.ViewService",
+        "-a", "com.hisense.tvbox.ENTRY",
+        NULL
+    };
+    run_program(argv);
+}
+
+static int wait_screen_state(int want_off, int timeout_ms)
+{
+    for (int waited = 0; waited <= timeout_ms; waited += 100) {
+        if (screen_is_off() == want_off)
+            return 1;
+        usleep(100000);
+    }
+    return screen_is_off() == want_off;
+}
+
+static int set_control_screen_state(int want_off)
 {
     for (int attempt = 0; attempt < 5; attempt++) {
         send_control_screen(want_off ? 0 : 1);
-        for (int i = 0; i < 10; i++) {
-            usleep(100000);
-            if (screen_is_off() == want_off)
-                return 1;
-        }
-        log_msg("screen %s not active, retrying (%d)",
-                want_off ? "off" : "on", attempt + 1);
+        if (wait_screen_state(want_off, 1000))
+            return 1;
+        log_msg("CONTROL_SCREEN type=%d not active, retrying (%d)",
+                want_off ? 0 : 1, attempt + 1);
     }
-    log_msg("failed to turn screen %s", want_off ? "off" : "on");
+    log_msg("failed to change screen state to %s", want_off ? "off" : "on");
     return 0;
+}
+
+/* Wake from the original TVBox/"息屏智音" mode.  The original exit broadcast
+   restores sys.tvbox.state=0 and triggers controlScreen(type=1).  If the screen
+   was turned off by another path, fall back to CONTROL_SCREEN(type=1). */
+static void wake_from_tvbox_or_screenoff(void)
+{
+    char state[PROP_VALUE_MAX] = {0};
+    get_prop("sys.tvbox.state", state);
+    log_msg("wake requested (tvbox.state='%s')", state);
+
+    if (tvbox_state_active()) {
+        send_exit_keycode(KEYCODE_POWER_ANDROID);
+        if (wait_screen_state(0, 2500)) {
+            char state2[PROP_VALUE_MAX] = {0};
+            get_prop("sys.tvbox.state", state2);
+            log_msg("wake via TVBOX_EXIT ok (tvbox.state now '%s')", state2);
+            return;
+        }
+        log_msg("TVBOX_EXIT did not turn screen on, trying CONTROL_SCREEN type=1");
+    }
+
+    if (set_control_screen_state(0)) {
+        if (tvbox_state_active())
+            send_exit_keycode(KEYCODE_POWER_ANDROID);
+        log_msg("wake via CONTROL_SCREEN ok");
+    }
 }
 
 static int grab_ir(int fd, int grab)
@@ -181,6 +270,23 @@ static int find_ir_device(char *path, size_t path_len)
     return -1;
 }
 
+static void on_power_key(void)
+{
+    if (screen_is_off()) {
+        log_msg("power key while screen off -> wake");
+        wake_from_tvbox_or_screenoff();
+        return;
+    }
+    if (tvbox_state_active()) {
+        char state[PROP_VALUE_MAX] = {0};
+        get_prop("sys.tvbox.state", state);
+        log_msg("power key while tvbox.active='%s' -> TVBOX_EXIT", state);
+        send_exit_keycode(KEYCODE_POWER_ANDROID);
+        return;
+    }
+    start_tvbox_menu();
+}
+
 int main(void)
 {
     signal(SIGPIPE, SIG_IGN);
@@ -189,9 +295,8 @@ int main(void)
     mkdir(STATE_DIR, 0700);
 
     int lock_fd = open(LOCK_FILE, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+    if (lock_fd >= 0 && flock(lock_fd, LOCK_EX | LOCK_NB) != 0)
         return 0; /* another instance is already running */
-    }
 
     log_fd = open(LOG_FILE, O_CREAT | O_WRONLY | O_APPEND | O_CLOEXEC, 0600);
     log_msg("daemon started (pid=%d)", (int)getpid());
@@ -203,9 +308,8 @@ int main(void)
 
     for (;;) {
         char dev_path[128];
-        if (find_ir_device(dev_path, sizeof(dev_path)) != 0) {
+        if (find_ir_device(dev_path, sizeof(dev_path)) != 0)
             snprintf(dev_path, sizeof(dev_path), "/dev/input/event0");
-        }
 
         int fd = open(dev_path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) {
@@ -216,8 +320,8 @@ int main(void)
         log_msg("opened %s", dev_path);
 
         int grabbed = 0;
+        int waking = 0;
         int power_down = 0;
-        int press_started_screen_on = 0;
         struct pollfd pfd;
         pfd.fd = fd;
         pfd.events = POLLIN;
@@ -236,10 +340,10 @@ int main(void)
                     log_msg("screen %s", off ? "off" : "on");
                     logged_screen_state = off;
                 }
-                if (off && !grabbed) {
+                if (off && !grabbed && !waking) {
                     if (grab_ir(fd, 1))
                         grabbed = 1;
-                } else if (!off && grabbed) {
+                } else if (!off && grabbed && !waking) {
                     if (grab_ir(fd, 0))
                         grabbed = 0;
                 }
@@ -271,29 +375,24 @@ int main(void)
             if (ev.type == EV_KEY) {
                 if (grabbed) {
                     if (ev.value == 1) {
-                        log_msg("key %u down while screen off -> wake", ev.code);
-                        (void)set_screen_off_state(0);
-                        if (grab_ir(fd, 0))
+                        if (!waking) {
+                            waking = 1;
+                            log_msg("key %u down while grabbed -> wake", ev.code);
+                            wake_from_tvbox_or_screenoff();
+                        }
+                    } else if (ev.value == 0 && waking) {
+                        if (!screen_is_off() && grab_ir(fd, 0))
                             grabbed = 0;
+                        waking = 0;
                     }
                 } else if (ev.code == TRIGGER_KEYCODE) {
                     if (ev.value == 1) {
                         power_down = 1;
-                        press_started_screen_on = !screen_is_off();
-                        if (!press_started_screen_on)
-                            log_msg("power key down while screen already off");
                     } else if (ev.value == 0) {
-                        if (power_down && press_started_screen_on && !screen_is_off()) {
-                            /* Grab before turning off so no input can leak while
-                               the panel/backlight goes down. */
-                            if (grab_ir(fd, 1))
-                                grabbed = 1;
-                            if (!set_screen_off_state(1) && grabbed) {
-                                if (grab_ir(fd, 0))
-                                    grabbed = 0;
-                            }
+                        if (power_down) {
+                            power_down = 0;
+                            on_power_key();
                         }
-                        power_down = 0;
                     }
                 }
             }
@@ -303,10 +402,10 @@ int main(void)
                     log_msg("screen %s", off ? "off" : "on");
                     logged_screen_state = off;
                 }
-                if (off && !grabbed) {
+                if (off && !grabbed && !waking) {
                     if (grab_ir(fd, 1))
                         grabbed = 1;
-                } else if (!off && grabbed) {
+                } else if (!off && grabbed && !waking) {
                     if (grab_ir(fd, 0))
                         grabbed = 0;
                 }
