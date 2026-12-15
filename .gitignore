@@ -1,0 +1,20 @@
+# Build outputs / large binaries
+build/
+*.img
+*.bin
+*.gz
+*.zip
+*.apk
+*.ko
+*.cil
+/netcfg/netcfg
+/tools/__pycache__/
+__pycache__/
+*.pyc
+
+# Local secrets / extracted device files
+.github_tokens
+*.pem
+*.key
+*.jks
+device_dump/
