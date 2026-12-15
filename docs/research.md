@@ -228,3 +228,35 @@ init wrapper 方案已放弃（见 git 历史或旧镜像 `boot_a_root.img`，�
   https://rtx.meta.security/exploitation/2024/06/03/Android-Zygote-injection.html
 - CVE-2023-20938 Android Security Bulletin 2023-02
 - CVE-2022-38181 / CVE-2022-22706 Arm Mali GPU driver advisories
+
+## 7. APatch / KernelPatch 内核 Root（最终方案，替代 adb root）
+
+KernelSU 官方 1.0+ 只支持 GKI（5.10+），本机 5.4.190 是非 GKI 且无内核源码，
+无法集成 KernelSU。改为 APatch（KernelPatch 0.14.0）：它只需要原厂 boot.img 和
+`CONFIG_KALLSYMS`，支持 arm64 3.18–6.12。
+
+- kptools-android 对 boot image v2 自动解包/修补/重打包：
+  - 内核 26,094,080 → 26,395,248 字节（追加 kpimg 0xe00 + kpatch，更新 header）
+  - ramdisk / dtb / cmdline 原样保留
+  - 解析到 5.4.190 的 kallsyms offsets；缺失符号有回退：
+    `memblock_phys_free -> memblock_free`、`kernel_init -> kernel_init$...`、
+    无明显 CFI（`report_cfi_failure`/`__cfi_slowpath_diag` 缺失，使用 `__cfi_slowpath`）
+- 先保留 adb-root 刷入带 APatch 内核补丁的 boot 验证可启动：
+  dmesg 出现 `[+] KP I commit_common_su ... to_uid: 0`、`KP trusted manager ...`
+- 安装 APatch Manager 11307（`me.bmax.apatch`），授权/初始化系统补丁
+  `/data/adb/apd` 与 `/data/adb/ap/`；打开后点“安装”生成 apd；此时
+  `/system/bin/su` 出现，`su -c id` = `uid=0 ... context=u:r:magisk:s0`
+- 构建最终镜像（`--no-adb-root` + APatch）：
+  - ramdisk 移除 `first_stage_ramdisk/{force_debuggable,adb_debug.prop,
+    userdebug_plat_sepolicy.cil}`
+  - cmdline 不再追加 `androidboot.verifiedbootstate=orange`
+  - 保留网口 fastboot 的 gmac 模块 / netcfg / init.recovery 修改
+  - kptools 用同一 SuperKey 重新修补内核
+  - 最终 `boot_a` sha256：`e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846`
+- 重启验证：
+  - `adb shell id` = `uid=2000(shell)`；`ro.debuggable=0`、`ro.secure=1`、
+    `ro.boot.verifiedbootstate` 空
+  - `adb shell su -c id` = `uid=0(root) ... context=u:r:magisk:s0`
+  - `adb reboot fastboot` 后 `fastboot -s tcp:192.168.1.155:5554 getvar product`
+    返回 `MT9653`，`fastboot ... reboot` 正常回系统
+- SuperKey 不写入仓库；APatch Manager 通过 `me.bmax.apatch` 签名识别 trusted manager

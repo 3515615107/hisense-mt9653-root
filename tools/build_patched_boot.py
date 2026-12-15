@@ -18,13 +18,15 @@ PAGE_DEFAULT = 2048
 BOOT_MAGIC = b"ANDROID!"
 PARTITION_SIZE_DEFAULT = 78643200  # 75 MiB (this VIDAA_TV / MT9653 boot_a partition)
 
+NETWORK_FILES = [
+    ("lib/modules/mtk_gmac_mt5896.ko", 0o100644),
+    ("netcfg", 0o100755),
+]
 DEBUG_FILES = [
     ("first_stage_ramdisk/force_debuggable", 0o100644),
     ("first_stage_ramdisk/adb_debug.prop", 0o100600),
     ("first_stage_ramdisk/userdebug_plat_sepolicy.cil", 0o100644),
-    ("lib/modules/mtk_gmac_mt5896.ko", 0o100644),
-    ("netcfg", 0o100755),
-]
+] + NETWORK_FILES
 
 
 def align_up(n, page):
@@ -130,7 +132,7 @@ def serialize_cpio(entries):
     return bytes(out)
 
 
-def patch_ramdisk_cpio(cpio, debug_files, gmac_module, netcfg_binary):
+def patch_ramdisk_cpio(cpio, debug_files, gmac_module, netcfg_binary, adb_root=True):
     entries = parse_cpio(cpio)
     if entries[-1]["name"] != "TRAILER!!!":
         raise ValueError("cpio trailer missing")
@@ -154,14 +156,15 @@ def patch_ramdisk_cpio(cpio, debug_files, gmac_module, netcfg_binary):
     body[existing[rc_name]]["data"] = rc.encode()
 
     maxino = max(e["ino"] for e in entries)
+    files = DEBUG_FILES if adb_root else NETWORK_FILES
     add_map = {
         "first_stage_ramdisk/force_debuggable": b"",
-        "first_stage_ramdisk/adb_debug.prop": debug_files["adb_debug.prop"],
-        "first_stage_ramdisk/userdebug_plat_sepolicy.cil": debug_files["plat_sepolicy.cil"],
+        "first_stage_ramdisk/adb_debug.prop": (debug_files or {}).get("adb_debug.prop", b""),
+        "first_stage_ramdisk/userdebug_plat_sepolicy.cil": (debug_files or {}).get("plat_sepolicy.cil", b""),
         "lib/modules/mtk_gmac_mt5896.ko": gmac_module,
         "netcfg": netcfg_binary,
     }
-    for offset, (name, mode) in enumerate(DEBUG_FILES, 1):
+    for offset, (name, mode) in enumerate(files, 1):
         if name in existing:
             raise ValueError(f"{name} already exists in stock ramdisk")
         body.append({
@@ -184,22 +187,21 @@ def gzip_n(data):
         return gzip.compress(data, compresslevel=9, mtime=0)
 
 
-def build_patched_boot(stock_img, plat_sepolicy, gmac_module, netcfg_binary, adb_debug_prop):
+def build_patched_boot(stock_img, plat_sepolicy, gmac_module, netcfg_binary, adb_debug_prop, adb_root=True):
     h, kernel, ramdisk_gz, dtb = extract_parts(stock_img)
     page = h["page_size"]
     if ramdisk_gz[:2] != b"\x1f\x8b":
         raise ValueError("Ramdisk is not gzip-compressed")
     cpio = gzip.decompress(ramdisk_gz)
+    debug_files = {"adb_debug.prop": adb_debug_prop, "plat_sepolicy.cil": plat_sepolicy} if adb_root else None
     new_cpio = patch_ramdisk_cpio(
-        cpio,
-        {"adb_debug.prop": adb_debug_prop, "plat_sepolicy.cil": plat_sepolicy},
-        gmac_module, netcfg_binary,
+        cpio, debug_files, gmac_module, netcfg_binary, adb_root=adb_root,
     )
     new_ramdisk_gz = gzip_n(new_cpio)
 
     hdr = bytearray(stock_img[:page])
     cmdline = bytes(hdr[64:576]).split(b"\0", 1)[0]
-    if b"androidboot.verifiedbootstate=" not in cmdline:
+    if adb_root and b"androidboot.verifiedbootstate=" not in cmdline:
         cmdline = cmdline + b" androidboot.verifiedbootstate=orange"
     if len(cmdline) >= 512:
         raise ValueError("cmdline too long")
@@ -235,8 +237,12 @@ def build_patched_boot(stock_img, plat_sepolicy, gmac_module, netcfg_binary, adb
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--stock-boot", required=True, help="stock boot_a.img from the TV")
-    ap.add_argument("--plat-sepolicy", required=True,
-                    help="plat_sepolicy.cil pulled from /system/etc/selinux/plat_sepolicy.cil")
+    ap.add_argument("--no-adb-root", action="store_true",
+                    help="skip adb-root debug ramdisk (force_debuggable/adb_debug.prop/plat_sepolicy) "
+                         "and keep stock cmdline; useful when root is provided by APatch")
+    ap.add_argument("--plat-sepolicy",
+                    help="plat_sepolicy.cil pulled from /system/etc/selinux/plat_sepolicy.cil "
+                         "(required unless --no-adb-root)")
     ap.add_argument("--gmac-module", required=True,
                     help="mtk_gmac_mt5896.ko pulled from /vendor/lib/modules/")
     ap.add_argument("--netcfg", required=True, help="compiled netcfg binary (see netcfg/)")
@@ -245,12 +251,15 @@ def main():
                     help="adb_debug.prop file (default: configs/adb_debug.prop)")
     ap.add_argument("-o", "--output", required=True, help="output patched boot_a image")
     args = ap.parse_args()
+    if not args.no_adb_root and not args.plat_sepolicy:
+        ap.error("--plat-sepolicy is required unless --no-adb-root is given")
     stock = open(args.stock_boot, "rb").read()
-    plat = open(args.plat_sepolicy, "rb").read()
+    plat = b"" if args.no_adb_root else open(args.plat_sepolicy, "rb").read()
     gmac = open(args.gmac_module, "rb").read()
     netcfg_bin = open(args.netcfg, "rb").read()
-    adb_prop = open(args.adb_debug_prop, "rb").read()
-    img, info = build_patched_boot(stock, plat, gmac, netcfg_bin, adb_prop)
+    adb_prop = b"" if args.no_adb_root else open(args.adb_debug_prop, "rb").read()
+    img, info = build_patched_boot(stock, plat, gmac, netcfg_bin, adb_prop,
+                                   adb_root=not args.no_adb_root)
     with open(args.output, "wb") as f:
         f.write(img)
     print(f"wrote {args.output}")

@@ -1,13 +1,28 @@
 # Hisense VIDAA_TV (MT9653 / mt5879) Android 11 Root + Network Fastboot
 
-针对 **海信 VIDAA_TV（MT9653 / mt5879，Android 11）** 的 root 与网口 fastboot 方案。
-**全部改动仅在 `boot_a` 分区内完成**，不修改 `system` / `vendor` / `product` /
-`super` / `misc` / `uenv` / `mboot_a`。
+针对 **海信 VIDAA_TV（MT9653 / mt5879，Android 11）** 的内核 root（APatch /
+KernelPatch）与网口 fastboot 方案。**全部改动仅在 `boot_a` 分区内完成**，
+不修改 `system` / `vendor` / `product` / `super` / `misc` / `uenv` / `mboot_a`。
 
 > ⚠️ 仅供自有设备研究/维护使用。刷机有风险，`boot_b` 为空没有 A/B 回退；
-> 操作前务必备份原始 `boot_a`，并先确认你能通过 U 盘/串口/fastboot 救砖。
-> 本项目不包含任何厂商私有二进制（内核模块、平台 sepolicy、boot 镜像），
-> 这些文件需从你自己的设备提取（见 `scripts/extract_assets.sh`）。
+> 操作前务必备份原始 `boot_a`。
+> 本项目不包含任何厂商私有二进制（内核模块、平台 sepolicy、boot 镜像、APatch /
+> KernelPatch 二进制），这些文件需从设备或官方 release 获取。
+
+## 当前已部署状态（最终）
+
+- **Root**：APatch（KernelPatch 0.14.0 内核补丁）+ APatch Manager 11307
+  （`me.bmax.apatch`），`/system/bin/su` 可用，`su -c id` =
+  `uid=0(root) ... context=u:r:magisk:s0`
+- **ADB root 已去掉**：`adb shell` 为 `uid=2000(shell)`，`ro.debuggable=0`、
+  `ro.secure=1`，boot cmdline 无 `verifiedbootstate=orange`
+- **网口 fastboot 保留**：`adb reboot fastboot` 后可在同网段用
+  `fastboot -s tcp:192.168.1.155:5554 ...` 刷写
+- 最终刷入的 `boot_a`（`boot_apatch_noroot.img`）SHA-256：
+
+```
+e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
+```
 
 ## 设备信息
 
@@ -19,9 +34,10 @@
 | 固件 | `02.02.70.01`（`V03.00.01A`，构建于 2026-08-06） |
 | 安全补丁 | `2022-09-05` |
 | 内核 | `5.4.190-g2190a49b43d9-dirty-ab86`，arm64，clang 12.0.5 / LLD 12.0.5 |
+| 内核配置 | `CONFIG_KALLSYMS_ALL=y`、`CONFIG_KPROBES=y`、`CONFIG_MODVERSIONS=y`、`CONFIG_MODULE_SIG` 未开 |
 | GPU | Mali-G52 Bifrost，kbase `r32p1-00bet5` |
 | SELinux | `Permissive`（内核 cmdline 自带 `androidboot.selinux=permissive`） |
-| Bootloader | U-Boot 2019.04（`mboot_a`），`verify=n`；原 `/proc/cmdline` 无 AVB 字段 |
+| Bootloader | U-Boot 2019.04（`mboot_a`），`verify=n`；原 cmdline 无 AVB 字段 |
 | `boot_a` | `/dev/block/by-name/boot_a`（`mmcblk0p31`，78,643,200 字节 / 75 MiB） |
 | `boot_b` | 空（全 0），无 A/B 回退 |
 
@@ -31,156 +47,192 @@
 add10452d0bfe614ceb8612eeb80aea591c34ebd142df5f6b65fba78d5848ca9
 ```
 
-实测生成并刷入的最终镜像（`boot_a_net5.img`）SHA-256：
+历史镜像（仅 adb root + 网口 fastboot，未上 APatch）SHA-256：
 
 ```
 2deff6316ed1e41307cb52839afa4d53a3217929e1e3a42eac86c4aced988910
 ```
 
-详见 [`docs/device-info.md`](docs/device-info.md)。
+详见 [`docs/device-info.md`](docs/device-info.md)、[`docs/apatch.md`](docs/apatch.md)。
 
 ## 实现原理（只改 boot_a）
 
-最终方案由两部分组成，全部塞在 `boot_a` 的 Android boot image v2 里：
+### 1. 内核 root：APatch / KernelPatch（当前方案）
 
-1. **Root（adb 直接 uid=0）** — 使用 Android 官方 debug ramdisk 机制
-   - header `cmdline` 追加 `androidboot.verifiedbootstate=orange`
-     → 让 `AvbHandle::IsDeviceUnlocked()` 返回 true
-   - ramdisk `first_stage_ramdisk/` 增加：
-     - `force_debuggable`（空文件）
-     - `adb_debug.prop`：`ro.debuggable=1`、`ro.secure=0`
-     - `userdebug_plat_sepolicy.cil`：原样复制自
-       `/system/etc/selinux/plat_sepolicy.cil`
-   - 原 bootloader 本身不验签（`verify=n`），所以改过的 `boot_a` 正常启动；
-     adbd 不再降权，直接以 root 运行，SELinux 本来就是 permissive
-2. **网口 fastboot（fastboot over TCP）** — 使用 recovery ramdisk 里原厂
-   已有的 `fastbootd`
-   - ramdisk 增加 `lib/modules/mtk_gmac_mt5896.ko`（来自 `/vendor/lib/modules/`）
-   - ramdisk 增加 `/netcfg`（本仓库 `netcfg/netcfg.c` 编译）：等待 recovery
-     挂载 `/cache` 后，通过 ioctl 把 `eth0` 配成 `192.168.1.155/24` 并 up
-   - `init.recovery.mt9653.rc` 修改：
-     - `on init` 增加 `setprop fastbootd.protocol tcp`
-     - `on boot` 增加：
-       ```
-       insmod /lib/modules/mtk_gmac_mt5896.ko
-       exec u:r:shell:s0 -- /netcfg
-       ```
-       （`u:r:shell:s0` 必须显式指定，否则 recovery 的 init exec 不生效）
-   - `fastbootd` 听到 `fastbootd.protocol=tcp` 后在 **TCP 5554（IPv4）** 监听，
-     手机/电脑用 `fastboot -s tcp:<电视IP>:5554 <cmd>` 即可刷写
+KernelPatch 只需要已烧录的 boot 镜像即可修补内核（不需要内核源码），
+支持 arm64 Linux 3.18–6.12（含非 GKI）。本机 5.4.190 满足
+`CONFIG_KALLSYMS=y` / `KALLSYMS_ALL=y`。
 
-关于 AVB/verity 为什么不存在，以及各种失败尝试的细节见
-[`docs/research.md`](docs/research.md)。
+- 工具：`KernelPatch 0.14.0` 的 `kptools-android` + `kpimg-android`
+- 命令（直接支持 Android boot image v2 自动解包/重打包）：
+  ```
+  kptools-android -p --image build/boot_noroot_net.img \
+    --skey '<SuperKey>' --kpimg kpimg-android --out build/boot_apatch.img
+  ```
+- kptools 修补 kernel（26,094,080 → 26,395,248 字节，尾部追加 kpimg/kpatch），
+  ramdisk 与 dtb 字节不变，boot header id / kernel_size / 偏移自动更新
+- 电视上安装 APatch Manager APK（`me.bmax.apatch`，11307），首次打开后自动识别
+  KernelPatch 并安装“系统补丁”到 `/data/adb/apd`、`/data/adb/ap`
+- KernelPatch 通过 hook 提供 `/system/bin/su`，`su -c 'id'` 得到 root
+  （`context=u:r:magisk:s0`）；APatch Manager 作为 trusted manager 做授权
+- KernelPatch 日志（`dmesg`）：`[+] KP I commit_common_su ... to_uid: 0`、
+  `KP trusted manager refresh success`
+
+### 2. 网口 fastboot：recovery ramdisk 修改（保留）
+
+原厂 boot ramdisk 里的 `fastbootd` 是 AOSP Android 11 实现，支持
+`ClientTcpTransport`：设置 `fastbootd.protocol=tcp` 后监听 IPv4 TCP 5554。
+
+在 ramdisk 中增加/修改：
+
+- `lib/modules/mtk_gmac_mt5896.ko`（来自设备 `/vendor/lib/modules/`）
+- `/netcfg`（本仓库 `netcfg/netcfg.c` 编译）：等待 recovery 挂载 `/cache`，
+  通过 ioctl 将 `eth0` 配为 `192.168.1.155/24` 并 up，写诊断日志
+- `init.recovery.mt9653.rc`：
+  - `on init` 增加 `setprop fastbootd.protocol tcp`
+  - `on boot` 增加：
+    ```
+    insmod /lib/modules/mtk_gmac_mt5896.ko
+    exec u:r:shell:s0 -- /netcfg
+    ```
+    （`u:r:shell:s0` 必须显式指定，否则 recovery init 的 `exec` 不生效）
+
+host 侧使用 `fastboot -s tcp:<电视IP>:5554 <cmd>`（Android 11 AOSP fastboot 支持
+`tcp:`/`udp:`，Termux `fastboot 37.0.1` 实测可用；仅 IPv4）。
+
+### 3. 历史/备选方案：debug ramdisk adb root
+
+项目最初用 Android 官方 `force_debuggable` 机制实现 adb 直接 uid=0：
+
+- cmdline 追加 `androidboot.verifiedbootstate=orange`
+- ramdisk `first_stage_ramdisk/` 增加 `force_debuggable`、
+  `adb_debug.prop`（`ro.debuggable=1`、`ro.secure=0`）、
+  `userdebug_plat_sepolicy.cil`（`/system/etc/selinux/plat_sepolicy.cil` 副本）
+
+APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_patched_boot.py`
+默认仍可构建该 adb-root 变体（例如作为首次引导安装 APatch 的过渡镜像）。
 
 ## 目录结构
 
 ```
 .
 ├── README.md
-├── configs/adb_debug.prop          # ro.debuggable=1 / ro.secure=0
-├── cve-2024-31317/                 # 刷 boot 前拿 system 权限用的 Zygote 注入 payload
+├── configs/adb_debug.prop          # 仅 adb-root 备选方案使用
+├── cve-2024-31317/                 # 首次刷机前拿 uid=1000(system) 用的 Zygote 注入 payload
 ├── docs/
 │   ├── device-info.md              # 设备取证信息、分区、U-Boot/AVB 分析
+│   ├── apatch.md                   # APatch + KernelPatch 实测记录
 │   └── research.md                 # CVE、root/fastboot 调试过程与坑
 ├── netcfg/
 │   ├── netcfg.c                    # recovery 下配置 eth0 的 C 程序（含诊断日志）
 │   └── Makefile
 ├── scripts/
-│   ├── extract_assets.sh           # 从已 root 的电视提取 stock boot/module/sepolicy
-│   ├── build.sh                    # 编译 netcfg 并生成 build/boot_a_patched.img
-│   ├── flash_via_adb.sh            # root adb dd 写 boot_a 并校验 sha256
+│   ├── extract_assets.sh           # 从已 root/有 su 的电视提取 stock boot/module/sepolicy
+│   ├── build.sh                    # (备选) 编译 netcfg + 构建 adb-root 版 boot
+│   ├── build_apatch.sh             # (当前) 构建去 adb-root 版 boot 并用 kptools 打 APatch 补丁
+│   ├── flash_via_adb.sh            # 通过 root adb 或 adb shell su 写 boot_a 并校验 sha256
 │   ├── fastboot_net.sh             # fastboot -s tcp:<ip>:5554 包装脚本
 │   ├── restore_boot.sh             # 刷回原始 boot_a
-│   └── trigger_cve_2024_31317.sh   # 首次刷机前获取 uid=1000(system) shell
+│   └── trigger_cve_2024_31317.sh   # 原始系统阶段获取 uid=1000(system) shell
 └── tools/build_patched_boot.py     # 可复现的 boot image v2 补丁构建脚本
 ```
 
-## 复现步骤
+## 复现步骤（当前 APatch 最终方案）
 
-前置：电视已开启 ADB 网络调试并授权；原始设备状态（未装本项目补丁）下，
-先通过 `CVE-2024-31317` 取得 `system` 权限（或者你已经用别的方式有 root 可读
-`boot_a` 备份）。
+前置：已 root（APatch 的 `su`，或历史 adb root）可读 `boot_a`；APatch Manager APK：
+`https://github.com/bmax121/APatch/releases/download/11307/APatch_11307_6ccd02f_HEAD-release-signed.apk`。
 
 ```bash
-# 1) 原始系统阶段：用 CVE-2024-31317 取 uid=1000(system) shell（可选，仅首次需要）
-ADB_SERIAL=192.168.1.155:5555 ./scripts/trigger_cve_2024_31317.sh system_drmrpc
-# 之后可读 /dev/block/by-name/boot_a（属组 system）：
-adb -s 192.168.1.155:5555 shell \
-  'dd if=/dev/block/by-name/boot_a of=/data/system/boot_a_original_backup.img bs=1M'
-
-# 2) 已有 root adb 后，提取构建所需文件到 device_dump/
+# 1) 提取设备文件（需要 root/adb root 或 su 可用；脚本会自动检测）
 ADB_SERIAL=192.168.1.155:5555 ./scripts/extract_assets.sh device_dump
-# 输出：boot_a.img、plat_sepolicy.cil、mtk_gmac_mt5896.ko
+# device_dump/boot_a.img（原厂 boot）、plat_sepolicy.cil、mtk_gmac_mt5896.ko
 
-# 3) 编译 netcfg 并构建补丁 boot 镜像
-./scripts/build.sh device_dump
-# 生成 build/boot_a_patched.img，并在输出中打印 sha256 / 新 id / cmdline
+# 2) 安装 APatch Manager（若尚未安装）
+adb -s 192.168.1.155:5555 install -r APatch_11307_6ccd02f_HEAD-release-signed.apk
 
-# 4) 校验后通过 root adb 写入 boot_a（脚本会校验 push 前后和写入后 hash）
-./scripts/flash_via_adb.sh build/boot_a_patched.img
+# 3) 生成去 adb-root + 网口 fastboot 的 boot，再用 KernelPatch 0.14.0 打内核补丁
+SUPERKEY='<YourStrongKey>' ./scripts/build_apatch.sh device_dump
+# 产物：build/boot_noroot_net.img、build/boot_apatch.img
+# 期望 build/boot_apatch.img sha256 =
+#   e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
+#   （[注] 需 SuperKey 一致且 netcfg 二进制由同版本 clang 编译；不同环境 hash 可能不同，功能等价）
 
-# 5) 重启进入系统，确认 root
+# 4) 刷入 boot_a
+./scripts/flash_via_adb.sh build/boot_apatch.img
+# 或先进入网口 fastboot：
+#   adb reboot fastboot
+#   fastboot -s tcp:192.168.1.155:5554 flash boot_a build/boot_apatch.img
+
+# 5) 重启并验证
 adb -s 192.168.1.155:5555 reboot
 adb -s 192.168.1.155:5555 wait-for-device
-adb -s 192.168.1.155:5555 shell id     # uid=0(root) gid=0(root) context=u:r:su:s0
+adb -s 192.168.1.155:5555 shell 'id; su -c id; getprop ro.debuggable; getprop ro.secure'
+# 期望：id = uid=2000(shell)，su -c id = uid=0(root) context=u:r:magisk:s0，
+#       ro.debuggable=0，ro.secure=1
 ```
 
-> 若从零复现：第 2 步需要 root 才能 `adb pull` `/dev/block/by-name/boot_a`；
-> `plat_sepolicy.cil` 与 `/vendor/lib/modules/mtk_gmac_mt5896.ko` 是 644 可读，
-> 但脚本统一在 root adb 下提取。第一次刷入前必须已有 root 的替代路径
-> （本项目用 CVE-2024-31317，见下）。
+首次安装 APatch 的流程：刷入带 APatch 内核补丁的 boot 后，打开 APatch Manager
+（`am start -n me.bmax.apatch/.ui.MainActivity`），点“安装”系统补丁，等待生成
+`/data/adb/apd` 与 `/data/adb/ap/`，此后 `su` 生效。SuperKey 不提交到仓库。
 
-### 自定义 IP
+> 如果设备还没有任何 root：先用 `./scripts/trigger_cve_2024_31317.sh
+> system_drmrpc` 获取 `uid=1000(system)` shell（group 1026=drmrpc，可读
+> `uenv`；group 1000=system 可写 `boot_a`），备份原厂 boot 后再执行上述步骤。
 
-`netcfg/netcfg.c` 里把 `192.168.1.155` / `255.255.255.0` 写死了；换网络时改这两处
-后重新编译并重新构建/刷入 `boot_a`。`fastboot_net.sh` 默认 `TV_IP=192.168.1.155`，
-可通过参数或环境变量覆盖。
-
-## 网口 Fastboot 用法
-
-电视正常系统与 fastbootd 都使用以太网 IP `192.168.1.155/24`（手机和电视需在同
-一可互通 IPv4 网段；fastboot 走 IPv4，不支持 IPv6）：
+### 备选：构建旧的 adb-root 变体
 
 ```bash
-# 进入 recovery/fastbootd（网络 adb 会断开，约 10 秒后网口 fastboot 就绪）
-adb -s 192.168.1.155:5555 reboot fastboot
-
-# 手机/电脑（Termux 已装 fastboot）：
-fastboot -s tcp:192.168.1.155:5554 getvar all
-fastboot -s tcp:192.168.1.155:5554 flash boot_a build/boot_a_patched.img
-fastboot -s tcp:192.168.1.155:5554 reboot
-# 或使用包装脚本：
-./scripts/fastboot_net.sh 192.168.1.155 getvar all
-./scripts/fastboot_net.sh 192.168.1.155 reboot
+# 需要 stock boot + plat_sepolicy.cil + gmac module
+./scripts/build.sh device_dump     # 输出 build/boot_a_patched.img (sha256 2deff631...)
 ```
 
-注意：
+## 使用方法
 
-- `fastboot devices` 对网络设备可能列表为空（实测 `fastboot devices` 不打印，
-  但带 `-s tcp:IP:5554` 执行 `getvar`/`flash`/`reboot` 完全正常）
-- 这是 Android fastbootd over TCP（端口 5554，明文、无鉴权），只应在可信局域网使用
-- TV recovery UI 接受遥控器操作（实测可用遥控器触发恢复/重启）
-- U-Boot 自身也有 fastboot（USB/UDP，`bootonce-bootloader`）和 U-Boot 串口，
-  但默认 USB，未改动；网口 fastbootd 依赖 `boot_a` 里的 recovery ramdisk 正常
+普通 adb shell 现在是 uid 2000 shell（不是 root）：
+
+```bash
+adb -s 192.168.1.155:5555 shell su -c 'id'
+adb -s 192.168.1.155:5555 shell su -c 'ls /data/adb/ap'
+```
+
+APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器打开并授权 App。
+
+### 网口 Fastboot
+
+电视正常系统与 fastbootd 都使用 `eth0` 静态地址 `192.168.1.155/24`
+（手机/电脑需同 IPv4 网段；fastboot over TCP 只支持 IPv4）：
+
+```bash
+adb -s 192.168.1.155:5555 reboot fastboot
+# 约 10 秒后
+fastboot -s tcp:192.168.1.155:5554 getvar all
+fastboot -s tcp:192.168.1.155:5554 flash boot_a build/boot_apatch.img
+fastboot -s tcp:192.168.1.155:5554 reboot
+# 或
+./scripts/fastboot_net.sh 192.168.1.155 getvar product
+```
+
+注意：`fastboot devices` 对网络设备可能不输出列表，但带 `-s tcp:` 的命令正常；
+这是明文无鉴权 TCP 5554，仅用于可信局域网；recovery UI 实测可用遥控器操作。
+自定义 IP：改 `netcfg/netcfg.c` 中 `192.168.1.155`/`255.255.255.0` 后重编并重建。
 
 ## 恢复原厂 boot_a
 
 ```bash
-# 用已有备份
 ./scripts/restore_boot.sh /path/to/boot_a_original_backup.img
-# 或进 fastbootd 后
+# 或进网口 fastboot：
 fastboot -s tcp:192.168.1.155:5554 flash boot_a boot_a_original_backup.img
 fastboot -s tcp:192.168.1.155:5554 reboot
 ```
 
-恢复后 root 与网口 fastbootd 配置一起消失（回到原厂行为）。官方 OTA 如果覆盖
-`boot_a`，效果等同恢复原厂；恢复前请保留好备份。
+恢复后 APatch root、网口 fastboot 配置全部消失。官方 OTA 覆盖 `boot_a` 效果相同。
+原厂备份在电视 `/data/system/boot_a_original_backup.img` 与本地 `device_dump/`。
 
 ## 参考漏洞
 
-| CVE | 说明 | 是否适用 |
+| CVE | 说明 | 适用性 |
 |---|---|---|
-| CVE-2024-31317 | Android Zygote 命令注入（2024-06 前补丁，ADB 有 `WRITE_SECURE_SETTINGS` 即可），本机实测可拿到 `uid=1000(system)` | ✅ 已用于首次写 boot_a |
+| CVE-2024-31317 | Android Zygote 命令注入（2024-06 前补丁，ADB 有 `WRITE_SECURE_SETTINGS` 即可），本机实测可拿到 `uid=1000(system)` | ✅ 首次未 root 时用于写 `boot_a` |
 | CVE-2023-20938 | Binder UAF，内核 5.4.190 缺少修复符号 `binder_release_entire_buffer`，有公开 PoC（需适配 arm64/5.4） | ⚠️ 潜在可用，未使用 |
 | CVE-2022-38181 / CVE-2022-22706 | Mali-G52 Bifrost kbase r32p1，`/dev/mali0` 0666，有公开 PoC | ⚠️ 潜在可用，未使用 |
 | overlayfs/nftables 类 | 内核未开 `CONFIG_USER_NS`、`CONFIG_NF_TABLES`，不可用 | ❌ |
@@ -189,9 +241,8 @@ fastboot -s tcp:192.168.1.155:5554 reboot
 
 ## 安全与风险提示
 
-- `ro.debuggable=1` + `ro.secure=0` 会让 ADB 直接是 root，且 `verify=n` 无安全启动；
-  不要把 5555 端口暴露到不可信网络，不用时关闭 USB/网络调试
-- 网口 fastbootd TCP 5554 无认证，刷完建议退出 fastboot 回 Android
-- `boot_b` 为空：`boot_a` 镜像本身损坏会无法启动，需要 U-Boot/UART/BROM 救砖
-- 本仓库不含厂商签名文件/密钥/私有二进制；从设备提取的 `device_dump/`、
-  `build/` 和 `*.img/*.ko/*.cil` 已被 `.gitignore` 排除
+- APatch SuperKey 权限高于 root，不要提交/泄露；管理器签名校验被改动可能导致 su 失效
+- 网口 fastboot TCP 5554 无认证，刷完务必回 Android，不要暴露到公网
+- `boot_b` 为空：`boot_a` 镜像损坏会无法启动，需要 U-Boot/UART/BROM 救砖
+- 本仓库不含厂商二进制与 APatch APK；`device_dump/`、`build/`、`*.img/*.ko/*.cil` 已 `.gitignore`
+- 原厂 boot_a 备份保留在 `/data/system/boot_a_original_backup.img`（电视）与 `~/cve_research/boot_a.img`（本地）
