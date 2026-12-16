@@ -11,9 +11,9 @@
 //     (com.hisense.tvbox_user_set, isPowerKey=false) -> 息屏智音/only panel off
 //   - long press >= 2s: call the original standby selection menu entry
 //     (com.hisense.tvbox.ENTRY, isPowerKey=true)
-// While in the original screen-off / TVBox mode it consumes the wake key and
-// delivers the original TVBOX_EXIT broadcast so the TV exits that mode and
-// turns the panel/backlight back on.
+// On screen-off it pauses the active media and while in screen-off/TVBox mode
+// it consumes the wake key, clears the TVBox state and sends CONTROL_SCREEN
+// type=1 so the panel/backlight turns back on on the previous foreground app.
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -38,7 +38,6 @@
 #include <sys/system_properties.h>
 
 #define TRIGGER_KEYCODE 116 /* KEY_POWER, before keylayout remapping */
-#define KEYCODE_POWER_ANDROID 26
 #define LONG_PRESS_MS 2000
 #define IR_DEVICE_NAME "Hisense Smart TV IR Receiver"
 #define STATE_DIR "/data/adb/powerkey_screenoff"
@@ -168,17 +167,19 @@ static void send_control_screen(int on)
     run_program(argv);
 }
 
-static void send_exit_keycode(int keycode)
+static void pause_media(void)
 {
-    char code_arg[16];
-    snprintf(code_arg, sizeof(code_arg), "%d", keycode);
-    char *argv[] = {
-        "/system/bin/am", "broadcast",
-        "-a", "com.hisense.tvbox.EXIT",
-        "--ei", "keyCode", code_arg,
+    log_msg("pause media on screen off");
+    char *session_argv[] = {
+        "/system/bin/cmd", "media_session", "dispatch", "pause",
         NULL
     };
-    run_program(argv);
+    char *key_argv[] = {
+        "/system/bin/input", "keyevent", "KEYCODE_MEDIA_PAUSE",
+        NULL
+    };
+    run_program(session_argv);
+    run_program(key_argv);
 }
 
 static void start_tvbox_menu(void)
@@ -196,10 +197,19 @@ static void start_tvbox_menu(void)
     run_program(argv);
 }
 
+static void clear_tvbox_state(void)
+{
+    __system_property_set("sys.tvbox.state", "0");
+    __system_property_set("sys.aicloud.state", "0");
+    if (prop_equals("persist.sys.tvmoon.mode", "true"))
+        __system_property_set("persist.sys.tvmoon.mode", "false");
+}
+
 static void start_direct_screen_off(void)
 {
-    log_msg("short press -> direct screen-off (CONTROL_SCREEN type=0, tvbox.state=1)");
-    __system_property_set("sys.tvbox.state", "1");
+    log_msg("short press -> direct screen-off (pause media + CONTROL_SCREEN type=0)");
+    clear_tvbox_state();
+    pause_media();
     send_control_screen(0);
 }
 
@@ -235,31 +245,20 @@ static int set_control_screen_state(int want_off)
     return 0;
 }
 
-/* Wake from the original TVBox/"息屏智音" mode.  The original exit broadcast
-   restores sys.tvbox.state=0 and triggers controlScreen(type=1).  If the screen
-   was turned off by another path, fall back to CONTROL_SCREEN(type=1). */
+/* Wake from screen-off/TVBox mode without sending the original
+   com.hisense.tvbox.EXIT broadcast: that broadcast makes TVServices/AppSwitch
+   emit com.hisense.tvbox_entry state=0, which forces the launcher (home) to
+   the foreground.  Clearing the state properties and sending CONTROL_SCREEN
+   type=1 wakes the panel and preserves the previous foreground app. */
 static void wake_from_tvbox_or_screenoff(void)
 {
     char state[PROP_VALUE_MAX] = {0};
     get_prop("sys.tvbox.state", state);
     log_msg("wake requested (tvbox.state='%s')", state);
 
-    if (tvbox_state_active()) {
-        send_exit_keycode(KEYCODE_POWER_ANDROID);
-        if (wait_screen_state(0, 2500)) {
-            char state2[PROP_VALUE_MAX] = {0};
-            get_prop("sys.tvbox.state", state2);
-            log_msg("wake via TVBOX_EXIT ok (tvbox.state now '%s')", state2);
-            return;
-        }
-        log_msg("TVBOX_EXIT did not turn screen on, trying CONTROL_SCREEN type=1");
-    }
-
-    if (set_control_screen_state(0)) {
-        if (tvbox_state_active())
-            send_exit_keycode(KEYCODE_POWER_ANDROID);
-        log_msg("wake via CONTROL_SCREEN ok");
-    }
+    clear_tvbox_state();
+    if (set_control_screen_state(0))
+        log_msg("wake via CONTROL_SCREEN type=1 ok (foreground preserved)");
 }
 
 static int grab_ir(int fd, int grab)
@@ -312,8 +311,8 @@ static int on_short_press(void)
     if (tvbox_state_active()) {
         char state[PROP_VALUE_MAX] = {0};
         get_prop("sys.tvbox.state", state);
-        log_msg("short press while tvbox.active='%s' -> TVBOX_EXIT", state);
-        send_exit_keycode(KEYCODE_POWER_ANDROID);
+        log_msg("short press while tvbox.active='%s' -> clear state/wake", state);
+        wake_from_tvbox_or_screenoff();
         return 0;
     }
     if (prop_equals("sys.vt.standby.show", "1")) {
@@ -335,8 +334,8 @@ static void on_long_press(void)
     if (tvbox_state_active()) {
         char state[PROP_VALUE_MAX] = {0};
         get_prop("sys.tvbox.state", state);
-        log_msg("long press while tvbox.active='%s' -> TVBOX_EXIT", state);
-        send_exit_keycode(KEYCODE_POWER_ANDROID);
+        log_msg("long press while tvbox.active='%s' -> clear state/wake", state);
+        wake_from_tvbox_or_screenoff();
         return;
     }
     if (prop_equals("sys.vt.standby.show", "1")) {
@@ -415,6 +414,10 @@ int main(void)
                 int off = screen_is_off();
                 if (off != logged_screen_state) {
                     log_msg("screen %s", off ? "off" : "on");
+                    if (off) {
+                        clear_tvbox_state();
+                        pause_media();
+                    }
                     logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {
@@ -498,6 +501,10 @@ int main(void)
                 int off = screen_is_off();
                 if (off != logged_screen_state) {
                     log_msg("screen %s", off ? "off" : "on");
+                    if (off) {
+                        clear_tvbox_state();
+                        pause_media();
+                    }
                     logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {

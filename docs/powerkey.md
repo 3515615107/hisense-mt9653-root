@@ -1,11 +1,56 @@
-# 电源键：单点直接息屏待机，长按 2 秒原厂待机选择菜单
+# 电源键：单点直接息屏待机（并暂停媒体），长按 2 秒原厂待机选择菜单
 
 目标：
 - **单击遥控器电源键（<2 秒）**：直接关闭屏幕/背光进入息屏待机，不显示菜单；
-  **Android 系统、CPU、网络、音频、adb、后台任务继续运行**（不进入 STR 待机）。
+  同时暂停正在播放的视频/音乐；**Android 系统、CPU、网络、音频服务、adb、后台任务
+  继续运行**（不进入 STR 待机）。
 - **长按遥控器电源键满 2 秒**：调出 Hisense/VIDAA 原厂“待机选择”界面
   （不是 Android GlobalActions 菜单）。
-- 息屏后按任意遥控键恢复画面并退出息屏/TVBox 状态，且不会把唤醒键传给前台 App。
+- 息屏后按任意遥控键恢复画面，**回到息屏前的前台 App**（不会跳回桌面），且不会把
+  唤醒键传给前台 App。
+
+## 为什么之前亮屏会回到桌面？
+
+之前唤醒时 daemon 发送原厂 `com.hisense.tvbox.EXIT --ei keyCode 26`：
+
+1. `CommonReceiver` / `ViewService` 收到 `com.hisense.tvbox.EXIT`，调用
+   `exitTvBoxModeByRemoteKey()` → `notifyExitTvBoxModeByRemoteKey()`；
+2. `PhoneWindowManagerUtils.sendTvBoxEntryNotice(0, sourceType)` 发出
+   `com.hisense.tvbox_entry`（`tvbox_mode_state=0`）；
+3. 系统 `com.hisense.tv.tiletransition` 的 `AppSwitchManager` / `TVSC`
+   监听到 `com.hisense.tvbox_entry` 后发起 `AppSwitchRequest`，启动
+   `app.orchard.tv` 的 HOME intent（日志：
+   `START u0 {act=android.intent.action.MAIN cat=[HOME] cmp=app.orchard.tv/.MainActivity}`）；
+4. 所以原前台 App 进程没有被杀，但桌面被切到最前。
+
+**修复**：daemon 唤醒时不再发送 `com.hisense.tvbox.EXIT` / `com.hisense.tvbox_entry`，
+改为直接清理状态属性（`sys.tvbox.state=0`、`sys.aicloud.state=0`、
+`persist.sys.tvmoon.mode=false` 如有）并广播原厂
+`com.hisense.tvbox.CONTROL_SCREEN --ei type 1` 恢复背光/面板。这样不会触发
+AppSwitch 回桌面，实测唤醒后仍是息屏前的视频播放 Activity。
+
+## 关屏暂停视频/音乐
+
+在息屏时 daemon 发送两个标准媒体暂停命令：
+
+```sh
+cmd media_session dispatch pause          # 暂停带 MediaSession 的前台/后台音乐、视频
+input keyevent KEYCODE_MEDIA_PAUSE       # 投递给当前前台窗口（兼容未注册 MediaSession 的播放器）
+```
+
+注意本机 `HisensePhoneWindowHelper` 在 `sys.tvbox.state=1` 时会打印
+`suppressing key event = 127 since tv in tvbox mode` 并吞掉媒体键，因此：
+
+- 单击直接息屏不再设置 `sys.tvbox.state=1`，保持为 0；
+- 如果是通过原厂菜单选择“息屏智音”导致关屏，daemon 检测到 `drawblack=running`
+  时也会先把 `sys.tvbox.state` 清为 0，再发送暂停命令；
+- 实测播放媒体中心本地视频（`com.jamdeo.tv.mediacenter` /
+  `ExternalVideoPlayerActivity` + `HSPlayer15`，该播放器未注册 MediaSession）：
+  关屏后日志出现 `interceptKeyTq keycode=127` → `dispatchKeyEvent 127` →
+  `HSPlayer15: hsp_pause` → `PlayerPausedState`，视频已暂停。
+
+限制：只能暂停响应媒体键/MediaSession 的应用（Android 标准行为）；完全忽略媒体键且
+不注册 MediaSession 的极少数自绘播放器无法强制暂停。
 
 ## 原厂行为与根因
 
@@ -25,20 +70,18 @@
   配置 `TIL_TOFAC_MODE` 每次开机写入），原厂电源键会跳过菜单直接走
   `HisensePowerManagerService.powerPress()`；又因 `str_default_switch=1` 进入
   **STR 待机（Suspend-to-RAM）**，关背光/面板、关网口 PHY、挂起系统。
-- 原厂待机选择界面实际位于 `com.hisense.electronictutorial`（HisenseElectronicinstruction
-  APK）的 `com.hisense.moonlightmode.view.SoundBoxAnimationView`。本机实测打开后显示
+- 原厂待机选择界面位于 `com.hisense.electronictutorial` 的
+  `com.hisense.moonlightmode.view.SoundBoxAnimationView`。本机实测打开后显示
   `息屏智音 / 关机 / 重启`（底部提示“如果希望按待机键直接关机，可到【设置>通用>开关机设置>遥控器待机】更改设置。”）。
   艺术画廊需要机型支持并安装对应应用（`ro.his.artsource_support` /
   `isArtTvSupport` / 艺术电视应用），本机原厂布局未显示该项。
 - 原厂关屏底层是广播 `com.hisense.tvbox.CONTROL_SCREEN --ei type 0`：
   `KeyCodeIntentHandler` 调用 `SystemManager.setScreenShutdownState(false, audio_on, mode)`，
-  `init.svc.drawblack=running`、`sys.tvbox.state=1`；Android 保持 `Awake`，
-  网络与 adb 在线。唤醒退出则用原厂广播
-  `com.hisense.tvbox.EXIT --ei keyCode 26`（对应原厂 TVBox 模式下电源键退出路径）。
+  `init.svc.drawblack=running`；Android 保持 `Awake`，网络与 adb 在线。
 - 原厂界面由电源键触发时自带 20 秒无操作倒计时，倒计时结束会发送
   `com.hisense.tv.do_shutdown --ei triggerMode 0` 真正关机；按遥控器返回键可退出界面。
 
-## 实现方案（模块 2.1 / versionCode 9）
+## 实现方案（模块 2.3 / versionCode 11）
 
 APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）：
 
@@ -60,10 +103,11 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
    - 监听 `/dev/input/event0` 原始事件（看到重映射前的 `KEY_POWER=116`）。
    - 用单调时钟区分按下/抬起与长按：
      - **单击（按下到抬起 < 2000ms）**：
-       1. 设置 `sys.tvbox.state=1`；
-       2. 通过 `cmd activity broadcast -a com.hisense.tvbox.CONTROL_SCREEN --ei type 0`
-          直接关闭背光/面板（`init.svc.drawblack=running`），毫秒级响应；
-       3. 设置 `sys.tvbox.state=1` 使后续唤醒走原厂 TVBox 退出流程。
+       1. 清除 `sys.tvbox.state` / `sys.aicloud.state` 等状态（保持 0）；
+       2. 发送 `cmd media_session dispatch pause` 和
+          `input keyevent KEYCODE_MEDIA_PAUSE` 暂停媒体；
+       3. 通过 `cmd activity broadcast -a com.hisense.tvbox.CONTROL_SCREEN --ei type 0`
+          直接关闭背光/面板（`init.svc.drawblack=running`），毫秒级响应。
      - **长按满 2000ms**：保持 `persist.sys.tvbox.enable=1`（如被改动会先设回），
        调用原厂 `ViewService` 入口：
        ```sh
@@ -71,18 +115,15 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
          -n com.hisense.electronictutorial/.service.ViewService \
          -a com.hisense.tvbox.ENTRY
        ```
-       与 `PhoneWindowManager.startTvboxAnim()` 调用一致，显示原厂待机选择界面
-       （`sys.vt.standby.show=1`，窗口 `com.hisense.electronictutorial`）。
-       长按触发后继续按住/抬起均不会触发单击息屏。
-     - **菜单打开时按电源键**：单击会先用 `input keyevent KEYCODE_BACK` 关闭原厂菜单，
-       再执行直接息屏；长按则关闭菜单。避免原厂“再按一次电源键立即关机”的误触。
-   - **息屏/TVBox 模式期间**：daemon 检测到 `init.svc.drawblack=running` 后
-     `EVIOCGRAB` 独占 `event0`；下一个**任意遥控键按下**只用于唤醒：
-     - 若 `sys.tvbox.state` 非 0，发送原厂
-       `am broadcast -a com.hisense.tvbox.EXIT --ei keyCode 26` 退出息屏/TVBox
-       状态并触发原厂 `controlScreen(type=1)` 恢复背光/画面；
-     - 若 2.5 秒内屏幕未亮或 state 为 0，则兜底广播 `CONTROL_SCREEN --ei type=1`；
-     - 屏幕亮起且按键松开后释放 `EVIOCGRAB`，唤醒键被吞掉，不会传给前台 App。
+       显示原厂待机选择界面（`sys.vt.standby.show=1`，窗口
+       `com.hisense.electronictutorial`）。长按触发后继续按住/抬起均不会触发单击息屏。
+     - **菜单打开时按电源键**：单击先用 `input keyevent KEYCODE_BACK` 关闭原厂菜单，
+       再执行直接息屏；长按则关闭菜单。避免原厂双击电源键直接关机。
+   - **任意路径关屏时**：daemon 检测到 `init.svc.drawblack` 变为 `running`（包括在
+     原厂菜单里选择“息屏智音”）时，清除 TVBox 状态并再执行一次暂停媒体。
+   - **息屏期间**：daemon `EVIOCGRAB` 独占 `event0`；下一个**任意遥控键按下**只用于唤醒：
+     清除状态属性并广播 `CONTROL_SCREEN --ei type 1`，等待 `drawblack` 停止后释放
+     `EVIOCGRAB`；唤醒键被吞掉，前台 App 保持为息屏前的 Activity。
    - 日志：`/data/adb/powerkey_screenoff/daemon.log`；
      锁文件：`/data/adb/powerkey_screenoff/daemon.lock`。
    - daemon 直接调用原厂 ViewService/CONTROL_SCREEN，因此**无需修改
@@ -110,29 +151,38 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
 `158`=返回，`188`=设置。
 
 1. **单击电源键**（raw `116`，100ms）：
-   - 约 0.1 秒内 `init.svc.drawblack=running`、`sys.tvbox.state=1`、
-     `sys.vt.standby.show=0`（不弹菜单，不等动画/倒计时）；
+   - 约 0.1 秒内 `init.svc.drawblack=running`、`sys.vt.standby.show=0`、
+     `sys.tvbox.state=0`（不弹菜单，不等动画/倒计时）；
    - `mWakefulness=Awake`，ping/adb/网络/后台正常；
    - daemon `EVIOCGRAB 1` 占用 `event0`。
-2. **息屏后任意键唤醒**（已测电源键 raw `116`、设置键 raw `188`）：
-   - daemon 发送 `com.hisense.tvbox.EXIT --ei keyCode 26`；
-   - `sys.tvbox.state=0`、`init.svc.drawblack=stopped`，屏幕恢复；
-   - 设置键被吞掉，不会误开右侧快捷设置；前台保持原桌面/App；grab 释放。
-3. **长按 2 秒**（raw `116`，2200ms）：
+2. **关屏暂停媒体**：
+   - 播放媒体中心本地视频 `DBQJS.mp4`（`ExternalVideoPlayerActivity` / `HSPlayer15`）
+     时单击电源键：daemon 发送 `cmd media_session dispatch pause` +
+     `input keyevent KEYCODE_MEDIA_PAUSE`；
+   - logcat 出现 `HisensePhoneWindowHelper interceptKeyTq keycode=127` →
+     `BaseFragment dispatchKeyEvent 127` → `HSPlayer15 ... PAUSED` →
+     `PlayerStateMachine Playing media -> PlayerPausedState`，视频暂停；
+   - 暂停命令对带 MediaSession 的后台音乐/视频同样生效。
+3. **息屏后任意键唤醒**（已测电源键 raw `116`、设置键 raw `188`）：
+   - daemon 清 `sys.tvbox.state=0` 并广播 `CONTROL_SCREEN --ei type 1`；
+   - `init.svc.drawblack=stopped`，屏幕恢复；
+   - 实测前台保持为息屏前的 `ExternalVideoPlayerActivity`（不会回桌面）；
+   - 设置键被吞掉，不会误开右侧快捷设置；grab 释放。
+4. **长按 2 秒**（raw `116`，2200ms）：
    - 按满 2000ms 时 daemon 触发 `ViewService ENTRY`，`sys.vt.standby.show=1`，
      窗口 `com.hisense.electronictutorial`，显示原厂 `息屏智音 / 关机 / 重启`；
    - 按键松开不会触发单击息屏；
    - 按返回键（raw `158`）退出菜单，`sys.vt.standby.show=0`，电视保持开机。
-4. **菜单内选择**：
-   - 原始菜单“息屏智音”（左 raw `105` + 确定 raw `28`）走原厂动画/流程后
-     `sys.tvbox.state=1`、`drawblack=running`，同样是仅关屏状态；
+5. **菜单内选择**：
+   - 原始菜单“息屏智音”（左 raw `105` + 确定 raw `28`）走原厂动画/流程后关屏；
+     daemon 检测 `drawblack=running` 后清 TVBox 状态并暂停媒体；
    - 菜单 20 秒无操作会执行原厂关机（`com.hisense.tv.do_shutdown`），请在 20 秒内操作或返回。
-5. **菜单打开时单击电源键**：daemon 先 `KEYCODE_BACK` 关闭菜单再直接息屏
-   （`standby.show=0`、`state=1`、`drawblack=running`），不会关机。
-6. **设置键**（raw `188`）仍能打开右侧 `QuickSettingsPage`
+6. **菜单打开时单击电源键**：daemon 先 `KEYCODE_BACK` 关闭菜单再直接息屏，
+   不会关机。
+7. **设置键**（raw `188`）仍能打开右侧 `QuickSettingsPage`
    （`com.hisense.framework.page.PageWindow`），返回键关闭；其余按键未受影响。
-7. **重启验证**：模块 2.1 / versionCode 9 安装并重启后，keylayout、属性、daemon、
-   单击息屏、任意键唤醒、长按 2 秒菜单均正常。
+8. **重启验证**：模块 2.3 / versionCode 11 安装并重启后，keylayout、属性、daemon、
+   单击息屏+暂停媒体、任意键唤醒保留前台 App、长按 2 秒菜单均正常。
 
 > ⚠️ 注意：长按打开的原厂待机选择界面自带 **20 秒无操作自动关机**；请在 20 秒内用
 > 方向键选择，或按返回键退出。
@@ -141,7 +191,7 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
 
 ```
 powerkey/
-├── powerkey_screenoff.c              # evdev 守护进程（单击息屏/长按2秒菜单/唤醒退出）
+├── powerkey_screenoff.c              # evdev 守护进程（单击息屏+暂停媒体/长按2秒菜单/唤醒保留前台）
 ├── Vendor_0018_Product_0001.kl       # 仅 key 116 改为 FUNCTION 的 keylayout
 ├── module/
 │   ├── module.prop
@@ -184,25 +234,25 @@ adb -s $ADB shell 'for p in persist.sys.tvbox.enable persist.sys.str_default_swi
 
 # 模块与 daemon
 adb -s $ADB shell 'su -c "head -4 /data/adb/modules/powerkey_screenoff/module.prop; ps -ef | grep powerkey_screenoff; tail -5 /data/adb/powerkey_screenoff/daemon.log"'
-# -> version=2.1, versionCode=9
+# -> version=2.3, versionCode=11
 
 # 编译并推送测试注入工具
 aarch64-linux-android-clang -O2 -o inject_key powerkey/tests/inject_key.c
 adb -s $ADB push inject_key /data/local/tmp/inject_key
 adb -s $ADB shell 'su -c "chmod 755 /data/local/tmp/inject_key"'
 
-# 单击（100ms）-> 直接息屏待机
+# 在前台打开视频/音乐播放后，单击（100ms）-> 直接息屏待机并暂停媒体
 adb -s $ADB shell 'su -c "/data/local/tmp/inject_key 116 100"'
 sleep 1
 adb -s $ADB shell 'getprop sys.vt.standby.show; getprop sys.tvbox.state; getprop init.svc.drawblack; dumpsys power | grep -m1 mWakefulness='
-# -> 0 / 1 / running / Awake；ping 仍通
+# -> 0 / 0 / running / Awake；ping 仍通
 ping -c 2 192.168.1.155
 
-# 任意键唤醒（如设置键 188 应只唤醒且不打开设置）
+# 任意键唤醒（如设置键 188 应只唤醒且不打开设置；前台保持息屏前 App）
 adb -s $ADB shell 'su -c "/data/local/tmp/inject_key 188 100"'
 sleep 3
-adb -s $ADB shell 'getprop sys.tvbox.state; getprop init.svc.drawblack'
-# -> 0 / stopped
+adb -s $ADB shell 'getprop sys.tvbox.state; getprop init.svc.drawblack; dumpsys activity activities | grep -m1 mResumedActivity'
+# -> 0 / stopped / 息屏前的 Activity
 
 # 长按 2 秒 -> 原厂待机选择菜单（务必 20 秒内返回退出）
 adb -s $ADB shell 'su -c "/data/local/tmp/inject_key 116 2200"'
