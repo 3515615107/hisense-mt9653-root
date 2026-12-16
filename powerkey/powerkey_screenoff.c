@@ -1,15 +1,19 @@
-// Power-key -> original Hisense standby/selection menu launcher.
+// Power-key -> original Hisense direct screen-off (short press) and original
+// standby selection menu (long press >= 2s).
 //
 // The IR keylayout remaps kernel KEY_POWER (116) to FUNCTION so Android's
 // PhoneWindowManager never sees KEYCODE_POWER (which would bypass the retail
 // standby selection menu because persist.sys.tofac_mode=M on this TV, and
 // could enter STR or shutdown directly).
 //
-// This daemon watches the raw /dev/input/event0 IR events and calls the same
-// original Hisense ViewService entry point that PhoneWindowManager's
-// startTvboxAnim() uses.  When the TV is in the original screen-off / TVBox
-// mode, it consumes the wake key and delivers the original TVBOX_EXIT
-// broadcast so the TV exits that mode and turns the panel/backlight back on.
+// This daemon watches raw /dev/input/event0 IR events and:
+//   - short press: call the original ViewService TVBox screen-off entry
+//     (com.hisense.tvbox_user_set, isPowerKey=false) -> 息屏智音/only panel off
+//   - long press >= 2s: call the original standby selection menu entry
+//     (com.hisense.tvbox.ENTRY, isPowerKey=true)
+// While in the original screen-off / TVBox mode it consumes the wake key and
+// delivers the original TVBOX_EXIT broadcast so the TV exits that mode and
+// turns the panel/backlight back on.
 
 #define _GNU_SOURCE
 #include <dirent.h>
@@ -29,11 +33,13 @@
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/system_properties.h>
 
 #define TRIGGER_KEYCODE 116 /* KEY_POWER, before keylayout remapping */
 #define KEYCODE_POWER_ANDROID 26
+#define LONG_PRESS_MS 2000
 #define IR_DEVICE_NAME "Hisense Smart TV IR Receiver"
 #define STATE_DIR "/data/adb/powerkey_screenoff"
 #define LOCK_FILE STATE_DIR "/daemon.lock"
@@ -85,6 +91,13 @@ static int prop_equals(const char *name, const char *expected)
 static int screen_is_off(void)
 {
     return prop_equals("init.svc.drawblack", "running");
+}
+
+static long long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
 }
 
 static int tvbox_state_active(void)
@@ -147,7 +160,7 @@ static void send_control_screen(int on)
     char type_arg[8];
     snprintf(type_arg, sizeof(type_arg), "%d", on ? 1 : 0);
     char *argv[] = {
-        "/system/bin/am", "broadcast",
+        "/system/bin/cmd", "activity", "broadcast",
         "-a", "com.hisense.tvbox.CONTROL_SCREEN",
         "--ei", "type", type_arg,
         NULL
@@ -170,12 +183,30 @@ static void send_exit_keycode(int keycode)
 
 static void start_tvbox_menu(void)
 {
+    if (!prop_equals("persist.sys.tvbox.enable", "1"))
+        __system_property_set("persist.sys.tvbox.enable", "1");
     log_msg("trigger original standby menu (standby.show=%d)",
             prop_equals("sys.vt.standby.show", "1"));
     char *argv[] = {
         "/system/bin/am", "start-foreground-service",
         "-n", "com.hisense.electronictutorial/.service.ViewService",
         "-a", "com.hisense.tvbox.ENTRY",
+        NULL
+    };
+    run_program(argv);
+}
+
+static void start_direct_screen_off(void)
+{
+    log_msg("short press -> direct screen-off (CONTROL_SCREEN type=0, tvbox.state=1)");
+    __system_property_set("sys.tvbox.state", "1");
+    send_control_screen(0);
+}
+
+static void close_standby_menu(void)
+{
+    char *argv[] = {
+        "/system/bin/input", "keyevent", "KEYCODE_BACK",
         NULL
     };
     run_program(argv);
@@ -270,18 +301,47 @@ static int find_ir_device(char *path, size_t path_len)
     return -1;
 }
 
-static void on_power_key(void)
+/* Returns 1 when a direct screen-off was requested. */
+static int on_short_press(void)
 {
     if (screen_is_off()) {
-        log_msg("power key while screen off -> wake");
+        log_msg("short press while screen off -> wake");
+        wake_from_tvbox_or_screenoff();
+        return 0;
+    }
+    if (tvbox_state_active()) {
+        char state[PROP_VALUE_MAX] = {0};
+        get_prop("sys.tvbox.state", state);
+        log_msg("short press while tvbox.active='%s' -> TVBOX_EXIT", state);
+        send_exit_keycode(KEYCODE_POWER_ANDROID);
+        return 0;
+    }
+    if (prop_equals("sys.vt.standby.show", "1")) {
+        log_msg("short press while standby menu showing -> close menu then screen off");
+        close_standby_menu();
+        usleep(500000);
+    }
+    start_direct_screen_off();
+    return 1;
+}
+
+static void on_long_press(void)
+{
+    if (screen_is_off()) {
+        log_msg("long press while screen off -> wake");
         wake_from_tvbox_or_screenoff();
         return;
     }
     if (tvbox_state_active()) {
         char state[PROP_VALUE_MAX] = {0};
         get_prop("sys.tvbox.state", state);
-        log_msg("power key while tvbox.active='%s' -> TVBOX_EXIT", state);
+        log_msg("long press while tvbox.active='%s' -> TVBOX_EXIT", state);
         send_exit_keycode(KEYCODE_POWER_ANDROID);
+        return;
+    }
+    if (prop_equals("sys.vt.standby.show", "1")) {
+        log_msg("long press while standby menu showing -> close menu");
+        close_standby_menu();
         return;
     }
     start_tvbox_menu();
@@ -322,12 +382,29 @@ int main(void)
         int grabbed = 0;
         int waking = 0;
         int power_down = 0;
+        int long_fired = 0;
+        long long power_down_ms = 0;
         struct pollfd pfd;
         pfd.fd = fd;
         pfd.events = POLLIN;
 
         for (;;) {
-            int pr = poll(&pfd, 1, 500);
+            int timeout_ms = 500;
+            if (power_down && !long_fired) {
+                long long elapsed = now_ms() - power_down_ms;
+                if (elapsed >= LONG_PRESS_MS) {
+                    long_fired = 1;
+                    log_msg("power key held %lldms -> long press menu", elapsed);
+                    on_long_press();
+                } else {
+                    long long remain = LONG_PRESS_MS - elapsed;
+                    if (remain < 10)
+                        remain = 10;
+                    if (remain < timeout_ms)
+                        timeout_ms = (int)remain;
+                }
+            }
+            int pr = poll(&pfd, 1, timeout_ms);
             if (pr < 0) {
                 if (errno == EINTR)
                     continue;
@@ -341,6 +418,8 @@ int main(void)
                     logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {
+                    power_down = 0;
+                    long_fired = 0;
                     if (grab_ir(fd, 1))
                         grabbed = 1;
                 } else if (!off && grabbed && !waking) {
@@ -386,12 +465,31 @@ int main(void)
                         waking = 0;
                     }
                 } else if (ev.code == TRIGGER_KEYCODE) {
-                    if (ev.value == 1) {
+                    if (ev.value == 1 && !power_down) {
                         power_down = 1;
-                    } else if (ev.value == 0) {
-                        if (power_down) {
-                            power_down = 0;
-                            on_power_key();
+                        long_fired = 0;
+                        power_down_ms = now_ms();
+                    } else if (ev.value == 0 && power_down) {
+                        int already_long = long_fired;
+                        long long duration = now_ms() - power_down_ms;
+                        power_down = 0;
+                        long_fired = 0;
+                        if (already_long) {
+                            log_msg("power key release after long press (%lldms)", duration);
+                        } else if (duration >= LONG_PRESS_MS) {
+                            log_msg("power key held %lldms -> long press menu", duration);
+                            on_long_press();
+                        } else {
+                            log_msg("power key short press (%lldms)", duration);
+                            if (on_short_press()) {
+                                if (wait_screen_state(1, 1000)) {
+                                    if (grab_ir(fd, 1))
+                                        grabbed = 1;
+                                    logged_screen_state = 1;
+                                } else {
+                                    log_msg("short press screen-off did not start in time");
+                                }
+                            }
                         }
                     }
                 }
@@ -403,6 +501,8 @@ int main(void)
                     logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {
+                    power_down = 0;
+                    long_fired = 0;
                     if (grab_ir(fd, 1))
                         grabbed = 1;
                 } else if (!off && grabbed && !waking) {
