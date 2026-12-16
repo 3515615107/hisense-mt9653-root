@@ -1,6 +1,6 @@
 id=powerkey_screenoff
 name=Hisense original power menu key
-version=2.3
-versionCode=11
+version=2.4
+versionCode=12
 author=hisense-mt9653-root
-description=Short press: direct screen-off + pause media; long press 2s: original Hisense standby selection menu; wake restores previous foreground app; keep STR disabled
+description=Self-contained APatch module: short press screen-off + pause media, long press 2s original menu, wake keeps foreground app, disables STR settings

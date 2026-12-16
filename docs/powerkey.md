@@ -1,5 +1,11 @@
 # 电源键：单点直接息屏待机（并暂停媒体），长按 2 秒原厂待机选择菜单
 
+> 说明：本机是 **APatch / KernelPatch** root，不是 Magisk；模块位于
+> `/data/adb/modules/powerkey_screenoff`，采用 Magisk 兼容的模块格式
+> （`module.prop` / `post-fs-data.sh` / `service.sh`）。除 root 与网口 fastboot
+> 属于既有的 `boot_a` 基线修改外，所有电源键相关改动（keylayout bind mount、
+> daemon、暂停媒体、STR/待机选择属性与 `settings`）都由这个模块在开机时自动完成。
+
 目标：
 - **单击遥控器电源键（<2 秒）**：直接关闭屏幕/背光进入息屏待机，不显示菜单；
   同时暂停正在播放的视频/音乐；**Android 系统、CPU、网络、音频服务、adb、后台任务
@@ -81,7 +87,7 @@ input keyevent KEYCODE_MEDIA_PAUSE       # 投递给当前前台窗口（兼容�
 - 原厂界面由电源键触发时自带 20 秒无操作倒计时，倒计时结束会发送
   `com.hisense.tv.do_shutdown --ei triggerMode 0` 真正关机；按遥控器返回键可退出界面。
 
-## 实现方案（模块 2.3 / versionCode 11）
+## 实现方案（模块 2.4 / versionCode 12）
 
 APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）：
 
@@ -128,16 +134,24 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
      锁文件：`/data/adb/powerkey_screenoff/daemon.lock`。
    - daemon 直接调用原厂 ViewService/CONTROL_SCREEN，因此**无需修改
      `persist.sys.tofac_mode`**（仍保持 M，不影响工厂/工程模式其他行为）。
-   - 模块 `service.sh` 开机执行 `setprop persist.sys.tvbox.enable 1`，保证长按
-     `ViewService ENTRY` 走待机选择菜单而不是“直接进入息屏模式”。
+   - 模块 `service.sh` 开机执行：
+     ```sh
+     setprop persist.sys.str_default_switch 0
+     setprop persist.sys.str_user_switch 0
+     setprop persist.sys.tvbox.enable 1
+     # 等 sys.boot_completed=1 后再 settings put global str_switch_enabled 0
+     ```
+     保证模块自包含：长按 `ViewService ENTRY` 走待机选择菜单，且 STR 始终关闭。
 
-3. **关闭 STR 兜底**
-   ```bash
-   su -c 'setprop persist.sys.str_default_switch 0'
-   su -c 'setprop persist.sys.str_user_switch 0'
-   su -c 'settings put global str_switch_enabled 0'
-   su -c 'setprop persist.sys.tvbox.enable 1'
+3. **关闭 STR 兜底（由模块每次开机自动写入）**
+   ```sh
+   setprop persist.sys.str_default_switch 0
+   setprop persist.sys.str_user_switch 0
+   settings put global str_switch_enabled 0
+   setprop persist.sys.tvbox.enable 1
    ```
+   `install_powerkey_module.sh` 安装后也会立即写一次这些属性，但即使属性被重置，
+   开机时模块 `service.sh` 也会重新写入，不依赖外部脚本长期维护。
    `persist.sys.str_default_switch`/`str_user_switch` 都为 0 时
    `HisensePowerManagerService.powerPress()` 不再走 STR；由于电源键已被
    keylayout/daemon 接管，也不会走到它的 `shutdown()` 分支。
@@ -181,7 +195,7 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
    不会关机。
 7. **设置键**（raw `188`）仍能打开右侧 `QuickSettingsPage`
    （`com.hisense.framework.page.PageWindow`），返回键关闭；其余按键未受影响。
-8. **重启验证**：模块 2.3 / versionCode 11 安装并重启后，keylayout、属性、daemon、
+8. **重启验证**：模块 2.4 / versionCode 12 安装并重启后，keylayout、属性、daemon、
    单击息屏+暂停媒体、任意键唤醒保留前台 App、长按 2 秒菜单均正常。
 
 > ⚠️ 注意：长按打开的原厂待机选择界面自带 **20 秒无操作自动关机**；请在 20 秒内用
@@ -234,7 +248,7 @@ adb -s $ADB shell 'for p in persist.sys.tvbox.enable persist.sys.str_default_swi
 
 # 模块与 daemon
 adb -s $ADB shell 'su -c "head -4 /data/adb/modules/powerkey_screenoff/module.prop; ps -ef | grep powerkey_screenoff; tail -5 /data/adb/powerkey_screenoff/daemon.log"'
-# -> version=2.3, versionCode=11
+# -> version=2.4, versionCode=12
 
 # 编译并推送测试注入工具
 aarch64-linux-android-clang -O2 -o inject_key powerkey/tests/inject_key.c

@@ -25,7 +25,9 @@ e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
 ```
 
 - **电源键单点直接待机、长按 2 秒原厂菜单**：APatch 模块 `powerkey_screenoff`
-  2.3 已部署。单击遥控器电源键直接关闭背光/面板进入息屏待机（`drawblack=running`、
+  2.4 已部署（本机是 APatch/KernelPatch root，不是 Magisk；模块采用 Magisk
+  兼容的 `module.prop`/`post-fs-data.sh`/`service.sh` 结构，电源键相关属性也由模块
+  `service.sh` 每次开机自行写入）。单击遥控器电源键直接关闭背光/面板进入息屏待机（`drawblack=running`、
   `CONTROL_SCREEN type=0`，系统/网络/音频/adb 保持运行），并暂停当前视频/音乐
   （`media_session dispatch pause` + `KEYCODE_MEDIA_PAUSE`）；长按 2 秒调出 Hisense
   原厂“待机选择”界面（本机显示息屏智音 / 关机 / 重启，艺术画廊需机型支持且安装
@@ -139,7 +141,7 @@ APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_
 ├── powerkey/
 │   ├── powerkey_screenoff.c        # evdev 电源键守护进程（单击息屏 / 长按2秒原厂菜单 / 唤醒退出）
 │   ├── Vendor_0018_Product_0001.kl # 仅 key 116 POWER -> FUNCTION（合法且无系统行为）
-│   ├── module/                     # APatch 模块脚本（bind mount + service.sh）
+│   ├── module/                     # APatch 模块脚本（bind mount + 属性设置 + service.sh）
 │   └── tests/inject_key.c          # 测试用 event0 原始按键注入工具
 ├── scripts/
 │   ├── extract_assets.sh           # 从已 root/有 su 的电视提取 stock boot/module/sepolicy
@@ -153,6 +155,11 @@ APatch 成功后已从最终镜像中移除这三项和 cmdline 修改；`build_
 │   └── trigger_cve_2024_31317.sh   # 原始系统阶段获取 uid=1000(system) shell
 └── tools/build_patched_boot.py     # 可复现的 boot image v2 补丁构建脚本
 ```
+
+> 说明：本项目 root 用的是 **APatch / KernelPatch**，不是 Magisk；只是在
+> `/data/adb/modules/<id>` 下使用 Magisk 兼容的模块格式。电源键功能（keylayout
+> bind mount、daemon、暂停媒体、STR/待机选择属性）全部封装在 APatch 模块
+> `powerkey_screenoff` 中；root 本身与网口 fastboot 属于更早的 `boot_a` 基线修改。
 
 ## 复现步骤（当前 APatch 最终方案）
 
@@ -220,7 +227,7 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
 `persist.sys.tofac_mode=M`（由 TVServices 按 TIL 配置设置）会让电源键跳过原厂
 待机选择界面，直接进入 `HisensePowerManagerService.powerPress()`（此前因为
 `str_default_switch=1` 直接进入 STR 断网待机）。现在通过 APatch 模块
-`powerkey_screenoff` 2.3：
+`powerkey_screenoff` 2.4：
 
 - post-fs-data 阶段 bind mount 修改后的
   `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 FUNCTION`
@@ -242,9 +249,10 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
     （不再发送 `com.hisense.tvbox.EXIT`，避免 `com.hisense.tvbox_entry` 触发
     桌面 AppSwitch 把前台切回主页），同时吞掉该键避免误触前台 App
   - 菜单打开时单击电源键会先关闭菜单再直接息屏；避免原厂双击电源键直接关机
-- 持久属性 `persist.sys.tvbox.enable=1`（模块 `service.sh` 开机保持，确保长按
-  ViewService ENTRY 显示菜单）、`persist.sys.str_default_switch=0`、
-  `persist.sys.str_user_switch=0` 关闭 STR 兜底；不修改 `persist.sys.tofac_mode=M`
+- 所有电源键相关持久设置都由模块 `service.sh` 开机自动写入（模块自包含）：
+  `persist.sys.tvbox.enable=1`、`persist.sys.str_default_switch=0`、
+  `persist.sys.str_user_switch=0`，并在 `sys.boot_completed=1` 后写入
+  `settings put global str_switch_enabled 0`；不修改 `persist.sys.tofac_mode=M`
   （daemon 直接调用原厂 ViewService/CONTROL_SCREEN，绕过该限制）
 
 ```bash
