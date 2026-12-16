@@ -16,6 +16,7 @@
 // type=1 so the panel/backlight turns back on on the previous foreground app.
 
 #define _GNU_SOURCE
+#include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -45,6 +46,7 @@
 #define LOG_FILE STATE_DIR "/daemon.log"
 
 static int log_fd = -1;
+static int bg_task_id = -1;
 
 static void log_msg(const char *fmt, ...)
 {
@@ -167,6 +169,136 @@ static void send_control_screen(int on)
     run_program(argv);
 }
 
+static void run_program_wait(char *const argv[])
+{
+    sigset_t set, old;
+    sigemptyset(&set);
+    sigaddset(&set, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &set, &old);
+    pid_t pid = fork();
+    if (pid < 0) {
+        log_msg("fork failed: %s", strerror(errno));
+        sigprocmask(SIG_SETMASK, &old, NULL);
+        return;
+    }
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, STDIN_FILENO);
+            dup2(devnull, STDOUT_FILENO);
+            dup2(devnull, STDERR_FILENO);
+            if (devnull > STDERR_FILENO)
+                close(devnull);
+        }
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    sigprocmask(SIG_SETMASK, &old, NULL);
+}
+
+static int parse_task_id_from_line(const char *line)
+{
+    const char *p = line;
+    const char *last = NULL;
+    while ((p = strstr(p, " t")) != NULL) {
+        if (isdigit((unsigned char)p[2]))
+            last = p + 2;
+        p += 2;
+    }
+    return last ? atoi(last) : -1;
+}
+
+static int get_resumed_task_id(void)
+{
+    FILE *fp = popen("/system/bin/dumpsys activity activities 2>/dev/null", "r");
+    if (!fp)
+        return -1;
+    char line[1024];
+    int task = -1;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "mResumedActivity:")) {
+            int t = parse_task_id_from_line(line);
+            if (t > 0) {
+                task = t;
+                break;
+            }
+        }
+    }
+    pclose(fp);
+    return task;
+}
+
+static int get_home_task_id(void)
+{
+    FILE *fp = popen("/system/bin/am stack list 2>/dev/null", "r");
+    if (!fp)
+        return -1;
+    char line[1024];
+    int next_is_home_task = 0;
+    int home = -1;
+    while (fgets(line, sizeof(line), fp)) {
+        if (strstr(line, "mActivityType=home")) {
+            next_is_home_task = 1;
+            continue;
+        }
+        if (next_is_home_task) {
+            char *p = strstr(line, "taskId=");
+            if (p) {
+                home = atoi(p + 7);
+                break;
+            }
+        }
+    }
+    pclose(fp);
+    return home;
+}
+
+/* Pause the foreground video/app that doesn't handle media keys: move it to
+   background via HOME so Android pauses its Activity/audio, remember the
+   task id, and bring it back to the front before turning the panel back on. */
+static void background_top_task(void)
+{
+    if (bg_task_id > 0)
+        return;
+    int top = get_resumed_task_id();
+    int home = get_home_task_id();
+    log_msg("screen-off top task=%d home task=%d", top, home);
+    if (top <= 0 || top == home) {
+        log_msg("no background switch (home/unknown top task)");
+        return;
+    }
+    bg_task_id = top;
+    log_msg("background task %d via KEYCODE_HOME to pause foreground playback", top);
+    char *argv[] = {
+        "/system/bin/input", "keyevent", "KEYCODE_HOME",
+        NULL
+    };
+    run_program_wait(argv);
+}
+
+static void restore_backgrounded_task(void)
+{
+    if (bg_task_id <= 0)
+        return;
+    int task = bg_task_id;
+    bg_task_id = -1;
+    char idarg[16];
+    snprintf(idarg, sizeof(idarg), "%d", task);
+    log_msg("restore task %d before screen on", task);
+    char *lock_argv[] = {
+        "/system/bin/am", "task", "lock", idarg,
+        NULL
+    };
+    run_program_wait(lock_argv);
+    char *stop_argv[] = {
+        "/system/bin/am", "task", "lock", "stop",
+        NULL
+    };
+    run_program_wait(stop_argv);
+}
+
 static void pause_media(void)
 {
     log_msg("pause media on screen off");
@@ -257,6 +389,7 @@ static void wake_from_tvbox_or_screenoff(void)
     log_msg("wake requested (tvbox.state='%s')", state);
 
     clear_tvbox_state();
+    restore_backgrounded_task();
     if (set_control_screen_state(0))
         log_msg("wake via CONTROL_SCREEN type=1 ok (foreground preserved)");
 }
@@ -414,11 +547,18 @@ int main(void)
                 int off = screen_is_off();
                 if (off != logged_screen_state) {
                     log_msg("screen %s", off ? "off" : "on");
+                    logged_screen_state = off;
                     if (off) {
                         clear_tvbox_state();
                         pause_media();
+                        if (!grabbed && !waking) {
+                            if (grab_ir(fd, 1))
+                                grabbed = 1;
+                        }
+                        background_top_task();
+                    } else {
+                        restore_backgrounded_task();
                     }
-                    logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {
                     power_down = 0;
@@ -489,6 +629,7 @@ int main(void)
                                     if (grab_ir(fd, 1))
                                         grabbed = 1;
                                     logged_screen_state = 1;
+                                    background_top_task();
                                 } else {
                                     log_msg("short press screen-off did not start in time");
                                 }
@@ -501,11 +642,18 @@ int main(void)
                 int off = screen_is_off();
                 if (off != logged_screen_state) {
                     log_msg("screen %s", off ? "off" : "on");
+                    logged_screen_state = off;
                     if (off) {
                         clear_tvbox_state();
                         pause_media();
+                        if (!grabbed && !waking) {
+                            if (grab_ir(fd, 1))
+                                grabbed = 1;
+                        }
+                        background_top_task();
+                    } else {
+                        restore_backgrounded_task();
                     }
-                    logged_screen_state = off;
                 }
                 if (off && !grabbed && !waking) {
                     power_down = 0;

@@ -35,28 +35,66 @@
 `com.hisense.tvbox.CONTROL_SCREEN --ei type 1` 恢复背光/面板。这样不会触发
 AppSwitch 回桌面，实测唤醒后仍是息屏前的视频播放 Activity。
 
-## 关屏暂停视频/音乐
+## 为什么不能简单改成手机式“Android 锁屏”？
 
-在息屏时 daemon 发送两个标准媒体暂停命令：
+本机是海信 Android TV 定制系统，不是手机：
 
-```sh
-cmd media_session dispatch pause          # 暂停带 MediaSession 的前台/后台音乐、视频
-input keyevent KEYCODE_MEDIA_PAUSE       # 投递给当前前台窗口（兼容未注册 MediaSession 的播放器）
-```
+- 没有 Android Keyguard/锁屏：`dumpsys window policy` 显示
+  `deviceHasKeyguard=false`，`settings secure lockscreen.disabled=1`；
+- 还原 keylayout 为 `POWER` 并关闭 STR 不会进入 AOSP 锁屏：Hisense
+  `PhoneWindowManager.interceptPowerKeyDownInternal()` 会走
+  `HisensePowerManagerService.powerPress()`；当 `str_default_switch=0`、
+  `str_user_switch=0` 时 `doTvShutdownProcess()` 调用 `shutdown()`，即**真正关机/断电**，
+  不是 `goToSleep`；
+- 直接注入 `KEYCODE_SLEEP (223)` 也无效：被 `HisensePhoneWindowHelper` 过滤，
+  `mWakefulness` 仍为 `Awake`、显示仍为 ON；该构建里 `sleepPress/sleepRelease`
+  路径没有接入系统按键；
+- 原厂 `CONTROL_SCREEN` 只关背光/面板（`drawblack`），Android 仍是 Awake，
+  前台 Activity 认为自己还在前台，视频/音乐不会因为“屏幕黑了”自动暂停。
 
-注意本机 `HisensePhoneWindowHelper` 在 `sys.tvbox.state=1` 时会打印
-`suppressing key event = 127 since tv in tvbox mode` 并吞掉媒体键，因此：
+所以目前保留 `FUNCTION` keylayout + daemon 接管，使用 `CONTROL_SCREEN` 只息屏，
+并额外做“暂停媒体”。
 
-- 单击直接息屏不再设置 `sys.tvbox.state=1`，保持为 0；
-- 如果是通过原厂菜单选择“息屏智音”导致关屏，daemon 检测到 `drawblack=running`
-  时也会先把 `sys.tvbox.state` 清为 0，再发送暂停命令；
-- 实测播放媒体中心本地视频（`com.jamdeo.tv.mediacenter` /
-  `ExternalVideoPlayerActivity` + `HSPlayer15`，该播放器未注册 MediaSession）：
-  关屏后日志出现 `interceptKeyTq keycode=127` → `dispatchKeyEvent 127` →
-  `HSPlayer15: hsp_pause` → `PlayerPausedState`，视频已暂停。
+## 关屏暂停视频/音乐（三层处理）
 
-限制：只能暂停响应媒体键/MediaSession 的应用（Android 标准行为）；完全忽略媒体键且
-不注册 MediaSession 的极少数自绘播放器无法强制暂停。
+1. **MediaSession 应用**：
+   ```sh
+   cmd media_session dispatch pause
+   ```
+   暂停支持标准 MediaSession 的音乐/视频（含后台播放）。
+2. **响应媒体键的前台播放器**：
+   ```sh
+   input keyevent KEYCODE_MEDIA_PAUSE
+   ```
+   注意本机 `HisensePhoneWindowHelper` 在 `sys.tvbox.state=1` 时会打印
+   `suppressing key event = 127 since tv in tvbox mode` 并吞掉媒体键，因此单击息屏
+   保持 `sys.tvbox.state=0`；菜单路径关屏时也会先把状态清为 0 再发暂停命令。
+   实测媒体中心本地视频（`ExternalVideoPlayerActivity` / `HSPlayer15`）会 `PAUSED`。
+3. **不响应媒体键、未注册 MediaSession 的视频 App**（例如云视听小电视
+   `com.xiaodianshi.tv.yst`）：实测它无视 `KEYCODE_MEDIA_PAUSE`（127）和
+   `KEYCODE_MEDIA_PLAY_PAUSE`（85），只能靠 Activity 生命周期暂停。daemon 的做法：
+   - 息屏前通过 `dumpsys activity activities` 记录当前前台 task id（并用
+     `am stack list` 识别 home task，避免息屏时已在桌面也白切一次）；
+   - 关屏并 `EVIOCGRAB` 后，通过 `input keyevent KEYCODE_HOME` 把该 task 切到后台
+     （画面已被 `drawblack` 遮住）；App 的 Activity 进入后台，音频轨变为 inactive，
+     播放暂停；
+   - 唤醒时在亮屏前执行 `am task lock <taskId>` + `am task lock stop` 把原 task
+     拉回前台，再广播 `CONTROL_SCREEN --ei type 1` 亮屏；实测回到息屏前的
+     `VideoPlayActivity`，且唤醒键被吞掉不会误触设置页。
+   - 这类视频 App 回到前台时可能自动续播；息屏期间确实已暂停。
+
+实测结果（云视听小电视正在播放时单击电源键）：
+- 息屏后顶层变为 `app.orchard.tv/.MainActivity`（home task 2），
+  `dumpsys media.audio_flinger` 从 `1 active` 变为 `0 active`，播放暂停；
+- 按设置键唤醒后顶层恢复为
+  `com.xiaodianshi.tv.yst/.videodetail.VideoPlayActivity`（task 261），
+  音频恢复 active，未打开设置页。
+- 媒体中心本地视频：关屏日志出现 `interceptKeyTq keycode=127` →
+  `dispatchKeyEvent 127` → `HSPlayer15 ... PAUSED`，视频暂停。
+
+限制：后台播放的服务型音乐 App 需要支持 MediaSession 才能被 `media_session dispatch
+pause` 暂停；完全不响应媒体键、无 MediaSession 且不随 Activity 生命周期暂停的极少数
+应用无法强制暂停。
 
 ## 原厂行为与根因
 
@@ -87,7 +125,7 @@ input keyevent KEYCODE_MEDIA_PAUSE       # 投递给当前前台窗口（兼容�
 - 原厂界面由电源键触发时自带 20 秒无操作倒计时，倒计时结束会发送
   `com.hisense.tv.do_shutdown --ei triggerMode 0` 真正关机；按遥控器返回键可退出界面。
 
-## 实现方案（模块 2.4 / versionCode 12）
+## 实现方案（模块 2.5 / versionCode 13）
 
 APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）：
 
@@ -113,7 +151,10 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
        2. 发送 `cmd media_session dispatch pause` 和
           `input keyevent KEYCODE_MEDIA_PAUSE` 暂停媒体；
        3. 通过 `cmd activity broadcast -a com.hisense.tvbox.CONTROL_SCREEN --ei type 0`
-          直接关闭背光/面板（`init.svc.drawblack=running`），毫秒级响应。
+          直接关闭背光/面板（`init.svc.drawblack=running`），毫秒级响应；
+       4. 等待 `drawblack=running` 并 `EVIOCGRAB` 后，记录前台 task；若它不是
+          home task，发送 `KEYCODE_HOME` 把它临时切后台（暂停不响应媒体键的视频）；
+       5. 唤醒时在 `CONTROL_SCREEN type=1` 前把记录的 task 拉回前台。
      - **长按满 2000ms**：保持 `persist.sys.tvbox.enable=1`（如被改动会先设回），
        调用原厂 `ViewService` 入口：
        ```sh
@@ -126,10 +167,12 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
      - **菜单打开时按电源键**：单击先用 `input keyevent KEYCODE_BACK` 关闭原厂菜单，
        再执行直接息屏；长按则关闭菜单。避免原厂双击电源键直接关机。
    - **任意路径关屏时**：daemon 检测到 `init.svc.drawblack` 变为 `running`（包括在
-     原厂菜单里选择“息屏智音”）时，清除 TVBox 状态并再执行一次暂停媒体。
+     原厂菜单里选择“息屏智音”）时，清除 TVBox 状态并再执行一次暂停媒体，同时
+     `EVIOCGRAB` 后执行上面的“切后台暂停、记录 task”。
    - **息屏期间**：daemon `EVIOCGRAB` 独占 `event0`；下一个**任意遥控键按下**只用于唤醒：
-     清除状态属性并广播 `CONTROL_SCREEN --ei type 1`，等待 `drawblack` 停止后释放
-     `EVIOCGRAB`；唤醒键被吞掉，前台 App 保持为息屏前的 Activity。
+     清除状态属性，若息屏时切过后台则先恢复原 task，再广播
+     `CONTROL_SCREEN --ei type 1`，等待 `drawblack` 停止后释放 `EVIOCGRAB`；
+     唤醒键被吞掉，前台 App 保持为息屏前的 Activity。
    - 日志：`/data/adb/powerkey_screenoff/daemon.log`；
      锁文件：`/data/adb/powerkey_screenoff/daemon.lock`。
    - daemon 直接调用原厂 ViewService/CONTROL_SCREEN，因此**无需修改
@@ -170,17 +213,22 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
    - `mWakefulness=Awake`，ping/adb/网络/后台正常；
    - daemon `EVIOCGRAB 1` 占用 `event0`。
 2. **关屏暂停媒体**：
-   - 播放媒体中心本地视频 `DBQJS.mp4`（`ExternalVideoPlayerActivity` / `HSPlayer15`）
-     时单击电源键：daemon 发送 `cmd media_session dispatch pause` +
-     `input keyevent KEYCODE_MEDIA_PAUSE`；
-   - logcat 出现 `HisensePhoneWindowHelper interceptKeyTq keycode=127` →
-     `BaseFragment dispatchKeyEvent 127` → `HSPlayer15 ... PAUSED` →
-     `PlayerStateMachine Playing media -> PlayerPausedState`，视频暂停；
-   - 暂停命令对带 MediaSession 的后台音乐/视频同样生效。
+   - 媒体中心本地视频（`ExternalVideoPlayerActivity` / `HSPlayer15`）：daemon 发送
+     `cmd media_session dispatch pause` + `input keyevent KEYCODE_MEDIA_PAUSE`，
+     logcat 出现 `interceptKeyTq keycode=127` → `BaseFragment dispatchKeyEvent 127` →
+     `HSPlayer15 ... PAUSED` → `PlayerPausedState`，视频暂停；
+   - 云视听小电视（`com.xiaodianshi.tv.yst/.videodetail.VideoPlayActivity`，忽略媒体键、
+     无 MediaSession）：息屏后 daemon 记录 task 261 并发送 `KEYCODE_HOME` 切后台，
+     顶层变成 home task 2，音频轨 `1 active` 变 `0 active`，播放暂停；唤醒时
+     `am task lock 261`/`lock stop` 恢复该 task，顶层回到 `VideoPlayActivity`，
+     音频恢复 active；
+   - 带 MediaSession 的后台音乐/视频同样会被 `media_session dispatch pause` 暂停。
 3. **息屏后任意键唤醒**（已测电源键 raw `116`、设置键 raw `188`）：
-   - daemon 清 `sys.tvbox.state=0` 并广播 `CONTROL_SCREEN --ei type 1`；
+   - daemon 清 `sys.tvbox.state=0`，恢复息屏时切后台的 task（如有），再广播
+     `CONTROL_SCREEN --ei type 1`；
    - `init.svc.drawblack=stopped`，屏幕恢复；
-   - 实测前台保持为息屏前的 `ExternalVideoPlayerActivity`（不会回桌面）；
+   - 实测前台保持/恢复为息屏前的 `ExternalVideoPlayerActivity` 或
+     `com.xiaodianshi.tv.yst/.videodetail.VideoPlayActivity`（不会回桌面）；
    - 设置键被吞掉，不会误开右侧快捷设置；grab 释放。
 4. **长按 2 秒**（raw `116`，2200ms）：
    - 按满 2000ms 时 daemon 触发 `ViewService ENTRY`，`sys.vt.standby.show=1`，
@@ -195,8 +243,9 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
    不会关机。
 7. **设置键**（raw `188`）仍能打开右侧 `QuickSettingsPage`
    （`com.hisense.framework.page.PageWindow`），返回键关闭；其余按键未受影响。
-8. **重启验证**：模块 2.4 / versionCode 12 安装并重启后，keylayout、属性、daemon、
-   单击息屏+暂停媒体、任意键唤醒保留前台 App、长按 2 秒菜单均正常。
+8. **重启验证**：模块 2.5 / versionCode 13 安装并重启后，keylayout、属性、daemon、
+   单击息屏+暂停媒体（媒体键/MediaSession/后台 task 暂停）、任意键唤醒恢复原 task、
+   长按 2 秒菜单均正常。
 
 > ⚠️ 注意：长按打开的原厂待机选择界面自带 **20 秒无操作自动关机**；请在 20 秒内用
 > 方向键选择，或按返回键退出。
@@ -205,7 +254,7 @@ APatch 模块 `powerkey_screenoff`（不修改 `vendor` 分区，不改 boot）�
 
 ```
 powerkey/
-├── powerkey_screenoff.c              # evdev 守护进程（单击息屏+暂停媒体/长按2秒菜单/唤醒保留前台）
+├── powerkey_screenoff.c              # evdev 守护进程（单击息屏+暂停媒体+task恢复/长按2秒菜单）
 ├── Vendor_0018_Product_0001.kl       # 仅 key 116 改为 FUNCTION 的 keylayout
 ├── module/
 │   ├── module.prop
@@ -248,7 +297,7 @@ adb -s $ADB shell 'for p in persist.sys.tvbox.enable persist.sys.str_default_swi
 
 # 模块与 daemon
 adb -s $ADB shell 'su -c "head -4 /data/adb/modules/powerkey_screenoff/module.prop; ps -ef | grep powerkey_screenoff; tail -5 /data/adb/powerkey_screenoff/daemon.log"'
-# -> version=2.4, versionCode=12
+# -> version=2.5, versionCode=13
 
 # 编译并推送测试注入工具
 aarch64-linux-android-clang -O2 -o inject_key powerkey/tests/inject_key.c

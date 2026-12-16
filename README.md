@@ -25,11 +25,12 @@ e10dca5a63833565e19a8a46ca847fb5c0899bfe08a20b3fd7d3c15a8d21b846
 ```
 
 - **电源键单点直接待机、长按 2 秒原厂菜单**：APatch 模块 `powerkey_screenoff`
-  2.4 已部署（本机是 APatch/KernelPatch root，不是 Magisk；模块采用 Magisk
+  2.5 已部署（本机是 APatch/KernelPatch root，不是 Magisk；模块采用 Magisk
   兼容的 `module.prop`/`post-fs-data.sh`/`service.sh` 结构，电源键相关属性也由模块
   `service.sh` 每次开机自行写入）。单击遥控器电源键直接关闭背光/面板进入息屏待机（`drawblack=running`、
   `CONTROL_SCREEN type=0`，系统/网络/音频/adb 保持运行），并暂停当前视频/音乐
-  （`media_session dispatch pause` + `KEYCODE_MEDIA_PAUSE`）；长按 2 秒调出 Hisense
+  （MediaSession/媒体键暂停 + 对不响应媒体键的视频 App 临时切后台暂停、亮屏前恢复任务）；
+  长按 2 秒调出 Hisense
   原厂“待机选择”界面（本机显示息屏智音 / 关机 / 重启，艺术画廊需机型支持且安装
   对应应用）。息屏后按任意遥控键退出息屏并恢复**息屏前的前台 App**（不会跳回桌面），
   唤醒键不会传给前台 App。同时用持久属性关闭了 Hisense STR 兜底。
@@ -227,7 +228,7 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
 `persist.sys.tofac_mode=M`（由 TVServices 按 TIL 配置设置）会让电源键跳过原厂
 待机选择界面，直接进入 `HisensePowerManagerService.powerPress()`（此前因为
 `str_default_switch=1` 直接进入 STR 断网待机）。现在通过 APatch 模块
-`powerkey_screenoff` 2.4：
+`powerkey_screenoff` 2.5：
 
 - post-fs-data 阶段 bind mount 修改后的
   `/vendor/usr/keylayout/Vendor_0018_Product_0001.kl`：`key 116 FUNCTION`
@@ -235,10 +236,15 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
   也不能用 `BUTTON_1`，Generic.kcm 会把它 fallback 成 DPAD_CENTER，按电源键会点开桌面聚焦卡片）
 - root daemon 监听 `/dev/input/event0`：
   - **单击（<2 秒）**：清除 TVBox 状态属性、暂停媒体（`cmd media_session dispatch pause`
-    + `input keyevent KEYCODE_MEDIA_PAUSE`，实测可暂停媒体中心视频和音乐会话），
-    再广播原厂 `com.hisense.tvbox.CONTROL_SCREEN --ei type 0` → 立即关闭背光/面板
-    （`init.svc.drawblack=running`），Android 保持 `Awake`，网络/adb/音频/后台继续运行；
-    不等原厂 20 秒倒计时，也不弹菜单
+    + `input keyevent KEYCODE_MEDIA_PAUSE`），再广播原厂
+    `com.hisense.tvbox.CONTROL_SCREEN --ei type 0` → 立即关闭背光/面板
+    （`init.svc.drawblack=running`），Android 保持 `Awake`，网络/adb/后台继续运行；
+    随后记录当前前台 task 并发送 `KEYCODE_HOME` 把它临时切到后台（对忽略媒体键、
+    无 MediaSession 的视频 App 如云视听小电视也能真正暂停播放）；唤醒时在亮屏前用
+    `am task lock <id>` / `lock stop` 恢复原 task，再执行 `CONTROL_SCREEN type=1`
+  - 本机是 Android TV 定制系统，没有 Android 锁屏（`deviceHasKeyguard=false`、
+    `lockscreen.disabled=1`）；且还原 `POWER` 键 + 关 STR 会被 Hisense
+    `powerPress()` 直接关机，所以不能简单改成“手机锁屏”
   - **长按满 2 秒**：调用原厂 `ViewService` 入口
     `am start-foreground-service -n com.hisense.electronictutorial/.service.ViewService -a com.hisense.tvbox.ENTRY`
     → 显示原厂“待机选择”界面（`息屏智音 / 关机 / 重启`，本机无艺术画廊支持）；
@@ -247,7 +253,8 @@ APatch Manager 已装（`me.bmax.apatch`），可在电视上用鼠标/遥控器
     清除 `sys.tvbox.state`/`sys.aicloud.state` 并广播原厂
     `com.hisense.tvbox.CONTROL_SCREEN --ei type 1` 恢复屏幕，**保留息屏前的前台 App**
     （不再发送 `com.hisense.tvbox.EXIT`，避免 `com.hisense.tvbox_entry` 触发
-    桌面 AppSwitch 把前台切回主页），同时吞掉该键避免误触前台 App
+    桌面 AppSwitch 把前台永久切回主页）；若息屏时把前台 task 临时切过后台，
+    会在亮屏前恢复该 task；同时吞掉该键避免误触前台 App
   - 菜单打开时单击电源键会先关闭菜单再直接息屏；避免原厂双击电源键直接关机
 - 所有电源键相关持久设置都由模块 `service.sh` 开机自动写入（模块自包含）：
   `persist.sys.tvbox.enable=1`、`persist.sys.str_default_switch=0`、
